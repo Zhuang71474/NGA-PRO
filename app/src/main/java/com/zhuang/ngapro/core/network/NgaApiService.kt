@@ -188,35 +188,41 @@ class NgaApiService(private val http: NgaHttpClient) {
             emptyMap()
         }
 
-        // Attempt 1: fast JSON (__output=8, GB18030) with modern Chrome UA + Referer
+        val wpHeaders = mapOf(
+            "User-Agent" to NgaHttpClient.READ_WP_USER_AGENT,
+            "X-User-Agent" to NgaHttpClient.READ_WP_USER_AGENT
+        )
+
+        // Attempt 1: fast JSON (__output=8, GB18030) with sanitized control-char escaping + WP UA
         val url8 = "$primaryHost/read.php?$baseQuery&__output=8&noprefix&v2"
-        val firstTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
+        val firstTry = runCatching { parseThreadDetail(http.getGbk(url8, wpHeaders), page) }
         if (firstTry.isSuccess) return@runCatching firstTry.getOrThrow()
 
-        // Attempt 2: official app POST compact XML (lite=xml&__inchst=UTF8 + access_uid/access_token)
-        val urlXmlPost = "$primaryHost/read.php?$baseQuery&lite=xml&__inchst=UTF8"
-        val xmlTry = runCatching { parseThreadDetailXml(http.postFormFieldsUtf8(urlXmlPost, authFields), page) }
+        // Attempt 2: MNGA's battle-tested POST compact XML (`lite=xml&__output=10&__inchst=UTF8` + WP UA)
+        val urlXml10 = "$primaryHost/read.php?$baseQuery&lite=xml&__output=10&__inchst=UTF8"
+        val xmlTry = runCatching {
+            parseThreadDetailXml(http.postFormFieldsUtf8(urlXml10, authFields, wpHeaders), page)
+        }
         if (xmlTry.isSuccess) return@runCatching xmlTry.getOrThrow()
 
-        // Attempt 3: official app POST compact XML output=10
-        val urlOut10 = "$primaryHost/read.php?$baseQuery&__output=10&__inchst=UTF8"
-        val out10Try = runCatching { parseThreadDetailXml(http.postFormFieldsUtf8(urlOut10, authFields), page) }
-        if (out10Try.isSuccess) return@runCatching out10Try.getOrThrow()
+        // Attempt 3: plain GET compact XML (`lite=xml&__output=10` + WP UA)
+        val xmlGetTry = runCatching {
+            parseThreadDetailXml(http.getGbk(urlXml10, wpHeaders), page)
+        }
+        if (xmlGetTry.isSuccess) return@runCatching xmlGetTry.getOrThrow()
 
         // Attempt 4: failover host JSON (__output=8 then __output=11)
         val failoverUrl8 = "$failoverHost/read.php?$baseQuery&__output=8&noprefix&v2"
-        val failover8Try = runCatching { parseThreadDetail(http.getGbk(failoverUrl8), page) }
+        val failover8Try = runCatching { parseThreadDetail(http.getGbk(failoverUrl8, wpHeaders), page) }
         if (failover8Try.isSuccess) return@runCatching failover8Try.getOrThrow()
 
         val failoverUrl11 = "$failoverHost/read.php?$baseQuery&__output=11&noprefix&v2"
-        val failover11Try = runCatching { parseThreadDetail(http.getUtf8(failoverUrl11), page) }
+        val failover11Try = runCatching { parseThreadDetail(http.getUtf8(failoverUrl11, wpHeaders), page) }
         if (failover11Try.isSuccess) return@runCatching failover11Try.getOrThrow()
 
-        val rawErr = firstTry.exceptionOrNull()?.message
-            ?: xmlTry.exceptionOrNull()?.message
-            ?: failover8Try.exceptionOrNull()?.message
-            ?: "帖子数据异常"
-        throw IllegalStateException("帖子解析失败，请点击重试（${rawErr.take(80)}）")
+        val e1 = firstTry.exceptionOrNull()?.message?.take(48).orEmpty()
+        val e2 = xmlTry.exceptionOrNull()?.message?.take(48).orEmpty()
+        throw IllegalStateException("帖子解析失败，点击重试\nJSON:$e1 | XML:$e2")
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {

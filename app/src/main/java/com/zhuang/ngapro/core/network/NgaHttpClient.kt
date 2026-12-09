@@ -20,6 +20,8 @@ class NgaHttpClient(
         const val NGA_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; V2408A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val NGA_CLIENT_HEADER = "Nga_Official/90967"
+        // Proven most robust UA for read.php (matches MNGA — avoids NGA's mobile JSON truncation)
+        const val READ_WP_USER_AGENT = "NGA_WP_JW/(;WINDOWS)"
         val GBK: Charset = Charset.forName("GB18030")
         private val GUEST_JS_REGEX = Regex("guestJs=([^;\\s\"']+)")
     }

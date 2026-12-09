@@ -43,13 +43,51 @@ object NgaJsonCleaner {
             .replace(LEADING_ZERO_SUBJECT, "\"subject\":\"$1\"$2")
             .replace(LEADING_ZERO_AUTHOR, "\"author\":\"$1\"$2")
             .replace(BAD_ALTER_INFO, "")
-            .replace(CONTROL_CHARS, "")
-            .replace("\t", " ")
             .trim()
         if (js.endsWith(";")) {
             js = js.dropLast(1).trim()
         }
-        return js
+        return escapeControlCharsInJsonStrings(js)
+    }
+
+    /**
+     * Escapes raw unescaped control chars (\n, \r, \t, 0x00..0x1F) inside JSON double-quoted strings.
+     * NGA's read.php frequently emits raw newlines inside signatures/honors/posts which cause
+     * FastJson 1.1.72 to throw `JSONException: unclosed str`!
+     */
+    fun escapeControlCharsInJsonStrings(input: String): String {
+        val sb = StringBuilder(input.length + 64)
+        var inString = false
+        var escaped = false
+        for (ch in input) {
+            if (!inString) {
+                if (ch == '"') inString = true
+                if (ch >= ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+                    sb.append(ch)
+                }
+                continue
+            }
+            if (escaped) {
+                escaped = false
+                sb.append(ch)
+                continue
+            }
+            when (ch) {
+                '\\' -> {
+                    escaped = true
+                    sb.append(ch)
+                }
+                '"' -> {
+                    inString = false
+                    sb.append(ch)
+                }
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch >= ' ') sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     fun decodeAnonymousName(rawAuthor: String): String {

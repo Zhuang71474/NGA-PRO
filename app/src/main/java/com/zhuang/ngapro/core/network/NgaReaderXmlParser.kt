@@ -15,7 +15,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 object NgaReaderXmlParser {
 
     private val ILLEGAL_XML_CHARS = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]")
-    // Escapes stray bare `<` inside text nodes (e.g. "1 < 2" or dangling `<` at EOF) while keeping valid tags/CDATA/comments
+    private val LEAF_TEXT_TAGS = setOf("content", "subject", "signature", "sign", "honor", "username", "author", "alterinfo")
+    // Escapes stray bare `<` inside text nodes while preserving valid XML tags / CDATA / comments
     private val BARE_LT_REGEX = Regex("<(?![/?!A-Za-z_])")
     private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
 
@@ -40,6 +41,11 @@ object NgaReaderXmlParser {
     }
 
     private fun elementToValue(element: Element): Any {
+        val tagName = element.tagName
+        // Text fields like <content> may accidentally contain inline <br/>; always extract full text cleanly
+        if (tagName in LEAF_TEXT_TAGS) {
+            return collectLeafText(element)
+        }
         val childElements = mutableListOf<Element>()
         val children = element.childNodes
         for (i in 0 until children.length) {
@@ -52,7 +58,6 @@ object NgaReaderXmlParser {
             return element.textContent.orEmpty()
         }
 
-        val containerName = element.tagName
         val obj = JSONObject()
         var itemIdx = 0
         for (child in childElements) {
@@ -60,7 +65,7 @@ object NgaReaderXmlParser {
             val value = elementToValue(child)
             val key = when {
                 tag != "item" -> tag
-                containerName == "__U" && value is JSONObject -> {
+                tagName == "__U" && value is JSONObject -> {
                     val uid = value.getString("uid").orEmpty()
                     if (uid.isNotBlank()) uid else (itemIdx++).toString()
                 }
@@ -69,5 +74,25 @@ object NgaReaderXmlParser {
             obj[key] = value
         }
         return obj
+    }
+
+    private fun collectLeafText(element: Element): String {
+        val sb = StringBuilder()
+        val children = element.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            when (node.nodeType) {
+                Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> sb.append(node.nodeValue.orEmpty())
+                Node.ELEMENT_NODE -> {
+                    val child = node as Element
+                    if (child.tagName.equals("br", ignoreCase = true)) {
+                        sb.append("<br/>")
+                    } else {
+                        sb.append(collectLeafText(child))
+                    }
+                }
+            }
+        }
+        return sb.toString()
     }
 }

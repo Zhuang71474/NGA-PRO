@@ -160,11 +160,21 @@ class NgaApiServiceV21Test {
         val voteCancel = api.parseVoteResult("""{"data":{"0":"操作成功","1":-1}}""", like = true)
         assertEquals(-1, voteCancel.delta)
 
-        val dirtyXml = """<root><__T><tid>1</tid><fid>2</fid><subject>1 < 2 & test</subject></__T><__ROWS>1</__ROWS><__R__ROWS>1</__R__ROWS><__R__ROWS_PAGE>20</__R__ROWS_PAGE><__U></__U><__R><item><pid>10</pid><tid>1</tid><fid>2</fid><lou>0</lou><authorid>1</authorid><score>-7</score><score_2>19</score_2><content>股价 < 100 & 跌了</content></item></__R></root>"""
+        val dirtyXml = """<root><__T><tid>1</tid><fid>2</fid><subject>1 < 2 & test</subject></__T><__ROWS>1</__ROWS><__R__ROWS>1</__R__ROWS><__R__ROWS_PAGE>20</__R__ROWS_PAGE><__U></__U><__R><item><pid>10</pid><tid>1</tid><fid>2</fid><lou>0</lou><authorid>1</authorid><score>-7</score><score_2>19</score_2><content>股价 < 100 & 跌了<br/>第二行</content></item></__R></root>"""
         val parsed = api.parseThreadDetailXml(dirtyXml, 1)
         assertEquals(1, parsed.floors.size)
         assertEquals(-7, parsed.floors[0].score)
         assertEquals(19, parsed.floors[0].score2)
         assertTrue(parsed.floors[0].content.contains("< 100"))
+        assertTrue(parsed.floors[0].content.contains("第二行"))
+    }
+
+    @Test
+    fun fixesRawNewlinesInsideJsonStringsThatCauseFastJsonUnclosedStr() {
+        val rawWithLiteralNewline = "{\"data\":{\"__T\":{\"tid\":99,\"fid\":-7,\"subject\":\"换行\n标题\",\"authorid\":1,\"author\":\"测试\"},\"__ROWS\":1,\"__R__ROWS\":1,\"__R__ROWS_PAGE\":20,\"__U\":{\"1\":{\"username\":\"测试\",\"signature\":\"第一行\r\n第二行\t带制表\"}},\"__R\":{\"0\":{\"pid\":101,\"tid\":99,\"fid\":-7,\"lou\":0,\"authorid\":1,\"content\":\"正文第一行\n正文第二行\",\"postdate\":\"刚刚\"}}}}"
+        val parsed = api.parseThreadDetail(rawWithLiteralNewline, 1)
+        assertEquals(1, parsed.floors.size)
+        assertTrue(parsed.floors[0].content.contains("正文第二行"))
+        assertTrue(parsed.floors[0].signature.contains("第二行"))
     }
 }
