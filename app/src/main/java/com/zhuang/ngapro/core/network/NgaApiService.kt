@@ -172,32 +172,46 @@ class NgaApiService(private val http: NgaHttpClient) {
         authorId: Int = 0,
         pid: Int = 0
     ): Result<ThreadDetailResult> = runCatching {
-        val params = buildString {
-            append("page=$page&__output=8&noprefix&v2")
+        val baseQuery = buildString {
+            append("page=$page")
             if (tid != 0) append("&tid=$tid")
             if (pid != 0) append("&pid=$pid")
             if (authorId != 0) append("&authorid=$authorId")
         }
-        val url8 = "${http.baseDomain()}/read.php?$params"
+        val url8 = "${http.baseDomain()}/read.php?$baseQuery&__output=8&noprefix&v2"
 
-        // Attempt 1: exact upstream read.php?__output=8&noprefix&v2 (GB18030)
+        // Attempt 1: fast upstream JSON (__output=8, GB18030)
         val firstTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
         if (firstTry.isSuccess) return@runCatching firstTry.getOrThrow()
 
-        // Attempt 2: retry same __output=8 (recovers from transient NGA stream cutoff / guestJs)
-        val secondTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
-        if (secondTry.isSuccess) return@runCatching secondTry.getOrThrow()
+        // Attempt 2: compact XML (lite=xml) — immune to PHP JSON `unclosed str` / GBK quote-eating bugs!
+        val urlXml = "${http.baseDomain()}/read.php?$baseQuery&lite=xml&v2"
+        val xmlTry = runCatching { parseThreadDetailXml(http.getGbk(urlXml), page) }
+        if (xmlTry.isSuccess) return@runCatching xmlTry.getOrThrow()
 
-        // Attempt 3: fallback to __output=11 (UTF-8 standard JSON)
-        val url11 = "${http.baseDomain()}/read.php?page=$page&__output=11&noprefix&v2" +
-            (if (tid != 0) "&tid=$tid" else "") +
-            (if (pid != 0) "&pid=$pid" else "") +
-            (if (authorId != 0) "&authorid=$authorId" else "")
-        parseThreadDetail(http.getUtf8(url11), page)
+        // Attempt 3: UTF-8 JSON (__output=11)
+        val url11 = "${http.baseDomain()}/read.php?$baseQuery&__output=11&noprefix&v2"
+        val utf8Try = runCatching { parseThreadDetail(http.getUtf8(url11), page) }
+        if (utf8Try.isSuccess) return@runCatching utf8Try.getOrThrow()
+
+        val rawErr = xmlTry.exceptionOrNull()?.message
+            ?: firstTry.exceptionOrNull()?.message
+            ?: utf8Try.exceptionOrNull()?.message
+            ?: "帖子数据异常"
+        throw IllegalStateException("帖子解析失败：${rawErr.take(120)}")
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {
         val root = parseObject(raw)
+        return parseThreadDetailObject(root, page)
+    }
+
+    fun parseThreadDetailXml(rawXml: String, page: Int): ThreadDetailResult {
+        val root = NgaReaderXmlParser.parseToRootObject(rawXml)
+        return parseThreadDetailObject(root, page)
+    }
+
+    private fun parseThreadDetailObject(root: JSONObject, page: Int): ThreadDetailResult {
         val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
 
         val tObj = data.obj("__T")
@@ -292,6 +306,9 @@ class NgaApiService(private val http: NgaHttpClient) {
         val rvrc = userInfo?.str("rvrc")?.toFloatOrNull()?.div(10f) ?: 0f
         val postCount = userInfo?.str("postnum").orEmpty()
         val regDate = formatUnixDate(userInfo?.long("regdate") ?: 0L)
+        val lastActiveDate = (userInfo?.long("thisvisit") ?: 0L).takeIf { it > 0L }?.let {
+            NgaJsonCleaner.formatRelativeTime(it)
+        }.orEmpty()
         val moneyText = formatCopperMoney(userInfo?.long("money") ?: 0L)
         val ipLocation = row.str("ipLoc").ifBlank {
             row.str("ip_loc").ifBlank {
@@ -319,14 +336,8 @@ class NgaApiService(private val http: NgaHttpClient) {
             row.str("postdate")
         }
 
-        val fromClient = row.str("from_client")
-        val clientCode = fromClient.substringBefore(" ").trim()
-        val clientModel = when (clientCode) {
-            "1", "7", "101" -> "ios"
-            "8", "100" -> "android"
-            "9", "103" -> "wp"
-            else -> if (fromClient.isNotBlank()) "other" else ""
-        }
+        val fromClient = NgaJsonCleaner.unescapeHtmlEntities(row.str("from_client")).trim()
+        val (clientModel, clientLabel) = parseClientDevice(fromClient)
 
         val attachments = mutableListOf<AttachmentItem>()
         row.obj("attachs")?.values?.forEach { elem ->
@@ -394,6 +405,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             reputation = rvrc,
             postCount = postCount,
             regDate = regDate,
+            lastActiveDate = lastActiveDate,
             ipLocation = ipLocation,
             moneyText = moneyText,
             honor = honor,
@@ -410,6 +422,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             score2 = row.int("score_2"),
             fromClient = fromClient,
             fromClientModel = clientModel,
+            clientDeviceLabel = clientLabel,
             attachments = attachments,
             comments = comments,
             hotReplyPids = hotReplies
@@ -774,6 +787,43 @@ class NgaApiService(private val http: NgaHttpClient) {
             isMuted = muteTime > nowSec,
             isNuked = yz == "-1" || yz == "-2"
         )
+    }
+
+    private fun parseClientDevice(raw: String): Pair<String, String> {
+        if (raw.isBlank()) return "web" to "PC网页"
+        val trimmed = raw.trim()
+        val spaceIdx = trimmed.indexOf(' ')
+        val code = if (spaceIdx > 0) trimmed.substring(0, spaceIdx).trim() else trimmed
+        val rest = if (spaceIdx > 0) trimmed.substring(spaceIdx + 1).trim() else ""
+        val lower = trimmed.lowercase()
+
+        val platform = when {
+            code in setOf("1", "7", "101") || lower.contains("ios") || lower.contains("iphone") || lower.contains("ipad") -> "ios"
+            code in setOf("8", "100") || lower.contains("android") -> "android"
+            code in setOf("9", "103") || lower.contains("windows") -> "wp"
+            else -> "other"
+        }
+
+        val cleanDetail = rest
+            .replace(Regex("^(Android|iOS|iPhone|iPad)\\s*[:/\\-]?\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        val label = when (platform) {
+            "android" -> when {
+                rest.isBlank() || rest.equals("android", ignoreCase = true) -> "Android"
+                cleanDetail.isNotBlank() && !cleanDetail.equals("android", ignoreCase = true) -> "Android · $cleanDetail"
+                else -> "Android"
+            }
+            "ios" -> when {
+                rest.isBlank() || rest.equals("ios", ignoreCase = true) -> "iOS"
+                rest.contains("iPhone", ignoreCase = true) || rest.contains("iPad", ignoreCase = true) -> rest
+                cleanDetail.isNotBlank() -> "iOS · $cleanDetail"
+                else -> "iOS"
+            }
+            "wp" -> if (rest.isNotBlank()) "Windows · $rest" else "Windows"
+            else -> if (rest.isNotBlank()) rest else trimmed
+        }
+        return platform to label
     }
 
     private fun formatUnixDate(sec: Long): String {

@@ -40,10 +40,12 @@ class NgaRepository(
     private var cachedCategories: List<BoardCategoryJson>? = null
     private val topicCache = ConcurrentHashMap<String, TopicListResult>()
     private val threadCache = ConcurrentHashMap<String, ThreadDetailResult>()
+    private val uidIpCache = ConcurrentHashMap<Int, String>()
 
     fun getCachedTopicList(key: String): TopicListResult? = topicCache[key]
     fun getCachedThreadDetail(tid: Int, page: Int, authorId: Int): ThreadDetailResult? =
         threadCache["${tid}_${page}_$authorId"]
+    fun getCachedUserIp(uid: Int): String? = uidIpCache[uid]
 
     val settingsFlow: Flow<AppSettings> = settingsRepo.settingsFlow
 
@@ -262,7 +264,12 @@ class NgaRepository(
                     val blocks = UbbParser.parse(floor.content, domain)
                     UbbSpannableRenderer.warmEmoticons(context, blocks)
                     val allImgs = (UbbParser.extractImageUrls(blocks) + floor.attachments.map { it.url }).distinct()
+                    val resolvedIp = floor.ipLocation.ifBlank { uidIpCache[floor.authorId].orEmpty() }
+                    if (resolvedIp.isNotBlank() && floor.authorId > 0) {
+                        uidIpCache[floor.authorId] = resolvedIp
+                    }
                     return floor.copy(
+                        ipLocation = resolvedIp,
                         isBlocked = hitUser || hitKw,
                         parsedBlocks = blocks,
                         allImages = allImgs
@@ -323,7 +330,25 @@ class NgaRepository(
 
     suspend fun clearNotifications(): Result<Unit> = api.clearNotifications()
 
-    suspend fun fetchUserProfile(uid: String): Result<UserProfile> = api.fetchUserProfile(uid)
+    suspend fun fetchUserProfile(uid: String): Result<UserProfile> =
+        api.fetchUserProfile(uid).onSuccess { p ->
+            val id = uid.toIntOrNull() ?: 0
+            if (id > 0 && p.ipLocation.isNotBlank()) {
+                uidIpCache[id] = p.ipLocation
+            }
+        }
+
+    suspend fun fetchUserIpLocation(uid: Int): String? {
+        if (uid <= 0) return null
+        uidIpCache[uid]?.let { return it }
+        val profile = api.fetchUserProfile(uid.toString()).getOrNull()
+        val ip = profile?.ipLocation?.trim().orEmpty()
+        if (ip.isNotBlank()) {
+            uidIpCache[uid] = ip
+            return ip
+        }
+        return null
+    }
 
     suspend fun summarizeThread(tid: Int, subject: String, initialDetail: ThreadDetailResult?): Result<String> {
         val settings = settingsRepo.settingsFlow.first()

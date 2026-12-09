@@ -38,7 +38,10 @@ import com.zhuang.ngapro.core.data.model.FloorItem
 import com.zhuang.ngapro.core.data.model.ThreadDetailResult
 import com.zhuang.ngapro.core.ubb.UbbBlock
 import com.zhuang.ngapro.core.ubb.UbbParser
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class ThreadDetailActivity : AppCompatActivity() {
 
@@ -66,6 +69,7 @@ class ThreadDetailActivity : AppCompatActivity() {
     private var filterAuthorId = 0
     private var filterAuthorLabel = ""
     private var isAppending = false
+    private var ipEnrichJob: Job? = null
     private var settings = AppSettings()
     private var palette = NativeThemeHelper.PARCHMENT
 
@@ -440,6 +444,40 @@ class ThreadDetailActivity : AppCompatActivity() {
         }
         pageLabelTv.text = "$currentPage/${r.totalPages.coerceAtLeast(1)}"
         if (scrollToTop) recycler.scrollToPosition(0)
+        enrichFloorIpLocations(r.floors)
+    }
+
+    /**
+     * NGA's read.php omits IP属地 from __U; fetch each unique floor author's ipLoc asynchronously
+     * via ucp with a 3-way concurrency cap + session cache and update floors smoothly in place.
+     */
+    private fun enrichFloorIpLocations(newFloors: List<FloorItem>) {
+        val repo = (application as NgaProApp).repository
+        val missingUids = newFloors
+            .filter { it.authorId > 0 && !it.isAnonymous && it.ipLocation.isBlank() }
+            .map { it.authorId }
+            .distinct()
+        if (missingUids.isEmpty()) return
+
+        ipEnrichJob?.cancel()
+        ipEnrichJob = lifecycleScope.launch {
+            val gate = Semaphore(3)
+            missingUids.forEach { uid ->
+                launch {
+                    gate.withPermit {
+                        val ip = repo.fetchUserIpLocation(uid)
+                        if (!ip.isNullOrBlank() && !isFinishing && !isDestroyed) {
+                            loadedFloors.forEachIndexed { idx, f ->
+                                if (f.authorId == uid && f.ipLocation.isBlank()) {
+                                    loadedFloors[idx] = f.copy(ipLocation = ip)
+                                }
+                            }
+                            adapter.updateAuthorIp(uid, ip)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun showAuthorProfileDialog(floor: FloorItem) {
@@ -742,6 +780,32 @@ class ThreadDetailActivity : AppCompatActivity() {
             showSignature = showSig
             domain = dom
             notifyDataSetChanged()
+        }
+
+        fun updateAuthorIp(uid: Int, ip: String) {
+            if (ip.isBlank()) return
+            val mutable = floors.toMutableList()
+            val changedPositions = mutableListOf<Int>()
+            mutable.forEachIndexed { idx, f ->
+                if (f.authorId == uid && f.ipLocation != ip) {
+                    mutable[idx] = f.copy(ipLocation = ip)
+                    changedPositions.add(idx + 1)
+                }
+            }
+            if (changedPositions.isNotEmpty()) {
+                floors = mutable
+                changedPositions.forEach { pos -> notifyItemChanged(pos, "ip_update") }
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isNotEmpty() && position > 0 && holder is FloorVH) {
+                val floor = floors.getOrNull(position - 1) ?: return
+                bindAuthorExtraMeta(holder, floor)
+                bindTimeAndDeviceRow(holder, floor)
+                return
+            }
+            super.onBindViewHolder(holder, position, payloads)
         }
 
         override fun getItemViewType(position: Int): Int = if (position == 0) 0 else 1
@@ -1103,19 +1167,7 @@ class ThreadDetailActivity : AppCompatActivity() {
             h.metaTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#9B927D"))
 
             // Rich replier account metadata strip (UID / 注册日期 / 财富 / IP属地 / 徽章)
-            val extraParts = mutableListOf<String>()
-            if (floor.authorId > 0 && !floor.isAnonymous) extraParts.add("UID:${floor.authorId}")
-            if (floor.regDate.isNotBlank()) extraParts.add("注册:${floor.regDate}")
-            if (floor.moneyText.isNotBlank()) extraParts.add(floor.moneyText)
-            if (floor.ipLocation.isNotBlank()) extraParts.add("IP:${floor.ipLocation}")
-            if (floor.medals.isNotEmpty()) extraParts.add("徽章:${floor.medals.take(2).joinToString("/")}")
-            if (extraParts.isNotEmpty()) {
-                h.extraMetaTv.visibility = View.VISIBLE
-                h.extraMetaTv.text = extraParts.joinToString(" · ")
-                h.extraMetaTv.setTextColor(if (palette.isDark) Color.parseColor("#7A7A7A") else Color.parseColor("#ABA18A"))
-            } else {
-                h.extraMetaTv.visibility = View.GONE
-            }
+            bindAuthorExtraMeta(h, floor)
 
             if (floor.lou == 0) {
                 h.louTv.text = "楼主"
@@ -1220,19 +1272,7 @@ class ThreadDetailActivity : AppCompatActivity() {
                 h.commentBox.visibility = View.GONE
             }
 
-            h.timeTv.text = floor.postDate
-            h.timeTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#B2AA96"))
-            when (floor.fromClientModel) {
-                "android" -> {
-                    h.clientIv.visibility = View.VISIBLE
-                    h.clientIv.setImageResource(R.drawable.ic_nga_android)
-                }
-                "ios" -> {
-                    h.clientIv.visibility = View.VISIBLE
-                    h.clientIv.setImageResource(R.drawable.ic_nga_apple)
-                }
-                else -> h.clientIv.visibility = View.GONE
-            }
+            bindTimeAndDeviceRow(h, floor)
 
             h.likeIv.setColorFilter(iconTint)
             h.likeCountTv.text = if (floor.score > 0) floor.score.toString() else ""
@@ -1332,6 +1372,51 @@ class ThreadDetailActivity : AppCompatActivity() {
                     true
                 }
                 pop.show()
+            }
+        }
+
+        private fun bindAuthorExtraMeta(h: FloorVH, floor: FloorItem) {
+            val extraParts = mutableListOf<String>()
+            if (floor.authorId > 0 && !floor.isAnonymous) extraParts.add("UID:${floor.authorId}")
+            if (floor.regDate.isNotBlank()) extraParts.add("注册:${floor.regDate}")
+            if (floor.moneyText.isNotBlank()) extraParts.add(floor.moneyText)
+            if (floor.ipLocation.isNotBlank()) extraParts.add("IP属地:${floor.ipLocation}")
+            if (floor.medals.isNotEmpty()) extraParts.add("徽章:${floor.medals.take(2).joinToString("/")}")
+            if (extraParts.isNotEmpty()) {
+                h.extraMetaTv.visibility = View.VISIBLE
+                h.extraMetaTv.text = extraParts.joinToString(" · ")
+                h.extraMetaTv.setTextColor(if (palette.isDark) Color.parseColor("#7A7A7A") else Color.parseColor("#ABA18A"))
+            } else {
+                h.extraMetaTv.visibility = View.GONE
+            }
+        }
+
+        private fun bindTimeAndDeviceRow(h: FloorVH, floor: FloorItem) {
+            val deviceLabel = floor.clientDeviceLabel.ifBlank {
+                when (floor.fromClientModel) {
+                    "android" -> "Android"
+                    "ios" -> "iOS"
+                    "wp" -> "Windows"
+                    else -> "PC网页"
+                }
+            }
+            val metaLine = buildList {
+                if (floor.ipLocation.isNotBlank()) add("IP属地:${floor.ipLocation}")
+                add(deviceLabel)
+                if (floor.postDate.isNotBlank()) add(floor.postDate)
+            }.joinToString("  ·  ")
+            h.timeTv.text = metaLine
+            h.timeTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#A8A08C"))
+            when (floor.fromClientModel) {
+                "android" -> {
+                    h.clientIv.visibility = View.VISIBLE
+                    h.clientIv.setImageResource(R.drawable.ic_nga_android)
+                }
+                "ios" -> {
+                    h.clientIv.visibility = View.VISIBLE
+                    h.clientIv.setImageResource(R.drawable.ic_nga_apple)
+                }
+                else -> h.clientIv.visibility = View.GONE
             }
         }
     }

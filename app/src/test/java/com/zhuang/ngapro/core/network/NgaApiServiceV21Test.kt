@@ -82,4 +82,72 @@ class NgaApiServiceV21Test {
         assertEquals(516, favs[0].fid)
         assertEquals("DOTA2", favs[1].name)
     }
+
+    @Test
+    fun parsesLiteXmlFallbackAndClientDevices() {
+        val xml = """
+            <?xml version="1.0" encoding="GBK"?>
+            <root>
+              <__T>
+                <tid>778899</tid>
+                <fid>516</fid>
+                <subject>XML兜底测试贴</subject>
+                <authorid>2001</authorid>
+                <author>老玩家</author>
+              </__T>
+              <__ROWS>2</__ROWS>
+              <__R__ROWS>2</__R__ROWS>
+              <__R__ROWS_PAGE>20</__R__ROWS_PAGE>
+              <__U>
+                <item>
+                  <uid>2001</uid>
+                  <username>老玩家</username>
+                  <memberid>39</memberid>
+                  <rvrc>20</rvrc>
+                  <postnum>500</postnum>
+                  <regdate>1577808000</regdate>
+                  <money>25000</money>
+                </item>
+                <item>
+                  <uid>2002</uid>
+                  <username>果粉</username>
+                  <memberid>39</memberid>
+                  <rvrc>10</rvrc>
+                  <postnum>88</postnum>
+                </item>
+                <__GROUPS><item><item>学徒</item></item></__GROUPS>
+              </__U>
+              <__R>
+                <item>
+                  <pid>0</pid>
+                  <tid>778899</tid>
+                  <fid>516</fid>
+                  <lou>0</lou>
+                  <authorid>2001</authorid>
+                  <content><![CDATA[包含"引号"和\反斜杠也不会报错]]></content>
+                  <from_client>8 vivo V2408A</from_client>
+                  <postdate>2026-12-09 15:00</postdate>
+                </item>
+                <item>
+                  <pid>10002</pid>
+                  <tid>778899</tid>
+                  <fid>516</fid>
+                  <lou>1</lou>
+                  <authorid>2002</authorid>
+                  <content>来自苹果设备</content>
+                  <from_client>7 iPhone 16 Pro</from_client>
+                  <postdate>2026-12-09 15:05</postdate>
+                </item>
+              </__R>
+            </root>
+        """.trimIndent()
+
+        val result = api.parseThreadDetailXml(xml, 1)
+        assertEquals(2, result.floors.size)
+        assertEquals("Android · vivo V2408A", result.floors[0].clientDeviceLabel)
+        assertEquals("android", result.floors[0].fromClientModel)
+        assertTrue(result.floors[0].content.contains("引号"))
+        assertEquals("iPhone 16 Pro", result.floors[1].clientDeviceLabel)
+        assertEquals("ios", result.floors[1].fromClientModel)
+    }
 }
