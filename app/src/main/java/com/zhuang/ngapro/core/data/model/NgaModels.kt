@@ -1,5 +1,7 @@
 package com.zhuang.ngapro.core.data.model
 
+import androidx.compose.runtime.Immutable
+import com.zhuang.ngapro.core.ubb.UbbBlock
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -52,6 +54,7 @@ data class SubBoardInfo(
     val subscribed: Boolean = true
 )
 
+@Immutable
 data class TopicItem(
     val tid: Int,
     val fid: Int,
@@ -116,6 +119,7 @@ data class CommentItem(
     val postDate: String
 )
 
+@Immutable
 data class FloorItem(
     val pid: Int,
     val tid: Int,
@@ -142,7 +146,9 @@ data class FloorItem(
     val attachments: List<AttachmentItem> = emptyList(),
     val comments: List<CommentItem> = emptyList(),
     val hotReplyPids: List<String> = emptyList(),
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val parsedBlocks: List<UbbBlock> = emptyList(),
+    val allImages: List<String> = emptyList()
 )
 
 data class ThreadDetailResult(

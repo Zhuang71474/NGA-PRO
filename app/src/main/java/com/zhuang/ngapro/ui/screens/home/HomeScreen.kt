@@ -1,5 +1,10 @@
 package com.zhuang.ngapro.ui.screens.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,11 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,14 +32,16 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,8 +51,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,11 +61,14 @@ import androidx.compose.ui.unit.sp
 import com.zhuang.ngapro.core.data.model.TopicItem
 import com.zhuang.ngapro.core.data.repo.NgaRepository
 import com.zhuang.ngapro.core.network.NgaJsonCleaner
+import com.zhuang.ngapro.ui.components.BoardIcon
+import com.zhuang.ngapro.ui.components.TopicListSkeleton
 import com.zhuang.ngapro.ui.theme.LocalNgaColors
 import kotlinx.coroutines.launch
 
 private val HOME_TABS = listOf("关注", "推荐", "热帖", "精华")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     repo: NgaRepository,
@@ -73,21 +80,46 @@ fun HomeScreen(
     onQuickCompose: () -> Unit
 ) {
     val colors = LocalNgaColors.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableIntStateOf(1) } // 默认「推荐」，与官方正式版截图一致
+    val listState = rememberLazyListState()
+
+    var selectedTab by remember { mutableIntStateOf(1) }
     var topics by remember { mutableStateOf<List<TopicItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    fun loadTab(tabIndex: Int) {
+    val showFab by remember {
+        derivedStateOf { listState.firstVisibleItemIndex < 3 || !listState.isScrollInProgress }
+    }
+
+    fun cacheKeyFor(tabIndex: Int): String = when (tabIndex) {
+        0 -> "414_0_false_false_false_0_false"
+        1 -> "-7_0_false_false_false_0_false"
+        2 -> "-7_0_false_false_false_0_false"
+        else -> "-7_0_true_false_false_0_false"
+    }
+
+    fun loadTab(tabIndex: Int, pullRefresh: Boolean = false) {
         scope.launch {
-            isLoading = true
+            if (pullRefresh) {
+                isRefreshing = true
+            } else {
+                val cached = repo.getCachedTopicList(cacheKeyFor(tabIndex))
+                if (cached != null && cached.topics.isNotEmpty()) {
+                    topics = if (tabIndex == 2) cached.topics.sortedByDescending { it.replies } else cached.topics
+                    isLoading = false
+                } else {
+                    isLoading = true
+                }
+            }
             errorMsg = null
             val result = when (tabIndex) {
-                0 -> repo.loadTopicList(fid = 414, page = 1) // 关注/综合游戏
-                1 -> repo.loadTopicList(fid = -7, page = 1) // 推荐/大漩涡热门
-                2 -> repo.loadTopicList(fid = -7, page = 1, orderByPostDate = false) // 热帖
-                else -> repo.loadTopicList(fid = -7, page = 1, recommend = true) // 精华
+                0 -> repo.loadTopicList(fid = 414, page = 1)
+                1 -> repo.loadTopicList(fid = -7, page = 1)
+                2 -> repo.loadTopicList(fid = -7, page = 1, orderByPostDate = false)
+                else -> repo.loadTopicList(fid = -7, page = 1, recommend = true)
             }
             result.onSuccess { res ->
                 topics = if (tabIndex == 2) {
@@ -96,14 +128,15 @@ fun HomeScreen(
                     res.topics
                 }
             }.onFailure {
-                errorMsg = it.message ?: "加载失败"
+                if (topics.isEmpty()) errorMsg = it.message ?: "加载失败"
             }
             isLoading = false
+            isRefreshing = false
         }
     }
 
     LaunchedEffect(selectedTab) {
-        loadTab(selectedTab)
+        loadTab(selectedTab, pullRefresh = false)
     }
 
     Box(
@@ -112,7 +145,7 @@ fun HomeScreen(
             .background(colors.canvasBg)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Official Dark Charcoal Top Bar (Screenshot 5)
+            // Official Dark Charcoal Top Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -136,8 +169,15 @@ fun HomeScreen(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .clickable { selectedTab = idx }
-                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                                .clickable {
+                                    if (active) {
+                                        scope.launch { listState.animateScrollToItem(0) }
+                                    } else {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedTab = idx
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 text = title,
@@ -164,266 +204,175 @@ fun HomeScreen(
                 }
             }
 
-            when {
-                isLoading && topics.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colors.accentGold)
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    loadTab(selectedTab, pullRefresh = true)
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when {
+                    isLoading && topics.isEmpty() -> {
+                        TopicListSkeleton(count = 9)
                     }
-                }
 
-                errorMsg != null && topics.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
-                        Spacer(Modifier.height(12.dp))
-                        Row(
+                    errorMsg != null && topics.isEmpty() -> {
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(colors.fabBg)
-                                .clickable { loadTab(selectedTab) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.fabIcon, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("点击重试", color = colors.topBarContent, fontSize = 13.sp)
-                        }
-                    }
-                }
-
-                selectedTab == 1 || selectedTab == 3 -> {
-                    // Official 2-column visual card grid (Screenshot 5, ZERO ads)
-                    val hero = topics.firstOrNull()
-                    val gridItems = if (topics.size > 1) topics.drop(1) else emptyList()
-
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 84.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (hero != null) {
-                            item(span = { GridItemSpan(2) }) {
-                                HeroFeaturedCard(
-                                    topic = hero,
-                                    onClick = { onOpenThread(hero.tid, hero.fid, hero.subject, hero.boardName) }
-                                )
-                            }
-                        }
-                        items(gridItems, key = { it.tid }) { item ->
-                            OfficialHomeGridCard(
-                                topic = item,
-                                onClick = { onOpenThread(item.tid, item.fid, item.subject, item.boardName) },
-                                onBoardClick = { onOpenForum(item.fid, 0, item.boardName.ifBlank { "版面" }) }
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    // Official clean list feed for 关注 & 热帖
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 84.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(topics, key = { it.tid }) { item ->
-                            Column(
+                            Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.cardBg)
-                                    .clickable { onOpenThread(item.tid, item.fid, item.subject, item.boardName) }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(colors.fabBg)
+                                    .clickable { loadTab(selectedTab) }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = item.subject,
-                                    color = item.titleColorHex?.let { Color(it) } ?: colors.textPrimary,
-                                    fontSize = 16.sp,
-                                    lineHeight = 23.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${item.boardName.ifBlank { "综合" }} · ${item.author}",
-                                        color = colors.textSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                    Text(
-                                        text = "${NgaJsonCleaner.formatRelativeTime(item.lastPost.takeIf { it > 0 } ?: item.postDate)} · ${item.replies}回复",
-                                        color = colors.textSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
+                                Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.fabIcon, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("点击重试", color = colors.topBarContent, fontSize = 13.sp)
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                        }
+                    }
+
+                    else -> {
+                        // High-density real NGA parchment cards (zero fake gradient placeholders, zero ads!)
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(
+                                items = topics,
+                                key = { it.tid },
+                                contentType = { "home_topic" }
+                            ) { item ->
+                                HomeFeedCard(
+                                    topic = item,
+                                    onClick = { onOpenThread(item.tid, item.fid, item.subject, item.boardName) },
+                                    onBoardClick = {
+                                        onOpenForum(item.fid, 0, item.boardName.ifBlank { "网事杂谈" })
+                                    }
+                                )
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Official dark circular compose FAB at bottom-right (Screenshot 5)
-        FloatingActionButton(
-            onClick = onQuickCompose,
-            shape = CircleShape,
-            containerColor = colors.fabBg,
-            contentColor = colors.topBarContent,
+        AnimatedVisibility(
+            visible = showFab,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-                .size(50.dp)
         ) {
-            Icon(Icons.Default.Edit, contentDescription = "发帖", modifier = Modifier.size(22.dp))
+            FloatingActionButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onQuickCompose()
+                },
+                shape = CircleShape,
+                containerColor = colors.fabBg,
+                contentColor = colors.fabIcon,
+                modifier = Modifier.size(50.dp)
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = "发帖", modifier = Modifier.size(22.dp))
+            }
         }
     }
 }
 
 @Composable
-private fun HeroFeaturedCard(topic: TopicItem, onClick: () -> Unit) {
-    val gradient = remember(topic.tid) {
-        Brush.linearGradient(
-            colors = listOf(Color(0xFF1F2B4D), Color(0xFF2B2016), Color(0xFF4A3219))
-        )
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(168.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(gradient)
-            .clickable(onClick = onClick)
-            .padding(14.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.Black.copy(alpha = 0.55f))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-        ) {
-            Text(
-                text = topic.boardName.ifBlank { "NGA精选" },
-                color = Color(0xFFE5A93C),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
-        }
-        Column(modifier = Modifier.align(Alignment.BottomStart)) {
-            Text(
-                text = topic.subject,
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                lineHeight = 24.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "${topic.author}  ·  ${topic.replies} 回复",
-                color = Color.White.copy(alpha = 0.8f),
-                fontSize = 12.sp
-            )
-        }
-    }
-}
-
-@Composable
-private fun OfficialHomeGridCard(
+private fun HomeFeedCard(
     topic: TopicItem,
     onClick: () -> Unit,
     onBoardClick: () -> Unit
 ) {
     val colors = LocalNgaColors.current
-    val bannerPalette = remember(topic.tid) {
-        val palettes = listOf(
-            listOf(Color(0xFF3E2A1E), Color(0xFF7B4E24)),
-            listOf(Color(0xFF1D2F43), Color(0xFF31527A)),
-            listOf(Color(0xFF2B243A), Color(0xFF563F7A)),
-            listOf(Color(0xFF24372E), Color(0xFF3C6352)),
-            listOf(Color(0xFF422727), Color(0xFF7A3B3B))
-        )
-        palettes[kotlin.math.abs(topic.tid) % palettes.size]
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
             .background(colors.cardBg)
             .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 12.dp)
     ) {
-        // Stylized atmospheric header banner matching Screenshot 5 card aspect ratio
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1.65f)
-                .background(Brush.linearGradient(bannerPalette))
-                .padding(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable(onClick = onBoardClick)
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(onClick = onBoardClick)
             ) {
+                BoardIcon(
+                    iconUrl = "https://img4.nga.178.com/ngabbs/nga_classic/f/app/${topic.fid}.png",
+                    boardName = topic.boardName.ifBlank { "综合" },
+                    size = 20.dp,
+                    cornerRadius = 10.dp
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = topic.boardName.ifBlank { "网事杂谈" },
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    maxLines = 1
-                )
-            }
-            Text(
-                text = topic.author,
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.BottomStart)
-            )
-            Row(
-                modifier = Modifier.align(Alignment.BottomEnd),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.ChatBubbleOutline,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = topic.replies.toString(),
-                    color = Color.White,
-                    fontSize = 11.sp,
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
+            Text(
+                text = NgaJsonCleaner.formatRelativeTime(topic.lastPost.takeIf { it > 0 } ?: topic.postDate),
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
         }
+        Spacer(Modifier.height(7.dp))
         Text(
             text = topic.subject,
-            color = colors.textPrimary,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            color = topic.titleColorHex?.let { Color(it) } ?: colors.textPrimary,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+            fontWeight = if (topic.isPinned) FontWeight.Medium else FontWeight.Normal,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 9.dp)
+            overflow = TextOverflow.Ellipsis
         )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = topic.author,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "${topic.replies}回复",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        }
     }
 }

@@ -19,12 +19,14 @@ import com.zhuang.ngapro.core.data.model.UserProfile
 import com.zhuang.ngapro.core.data.prefs.SettingsRepository
 import com.zhuang.ngapro.core.network.AiSummaryClient
 import com.zhuang.ngapro.core.network.NgaApiService
+import com.zhuang.ngapro.core.ubb.UbbParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 class NgaRepository(
     private val context: Context,
@@ -35,6 +37,12 @@ class NgaRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private var cachedCategories: List<BoardCategoryJson>? = null
+    private val topicCache = ConcurrentHashMap<String, TopicListResult>()
+    private val threadCache = ConcurrentHashMap<String, ThreadDetailResult>()
+
+    fun getCachedTopicList(key: String): TopicListResult? = topicCache[key]
+    fun getCachedThreadDetail(tid: Int, page: Int, authorId: Int): ThreadDetailResult? =
+        threadCache["${tid}_${page}_$authorId"]
 
     val settingsFlow: Flow<AppSettings> = settingsRepo.settingsFlow
 
@@ -182,7 +190,11 @@ class NgaRepository(
                 val hitUser = topic.authorId.toString() in blockedUids || topic.author in blockedNames
                 !hitKeyword && !hitUser
             }
-            list.copy(topics = filtered)
+            val finalList = list.copy(topics = filtered)
+            if (page == 1 && searchKey.isBlank()) {
+                topicCache["${fid}_${stid}_${recommend}_${orderByPostDate}_${favor}_${authorId}_$searchPost"] = finalList
+            }
+            finalList
         }
     }
 
@@ -194,14 +206,24 @@ class NgaRepository(
         boardNameHint: String = ""
     ): Result<ThreadDetailResult> {
         val res = api.fetchThreadDetail(tid = tid, page = page, authorId = authorId, pid = pid)
+        val domain = settingsRepo.settingsFlow.first().domain
         return res.map { detail ->
             val blockedUids = dao.getBlockedUsers().map { it.uid }.toSet()
             val blockedKeywords = dao.getEnabledBlockedKeywords().map { it.keyword.lowercase() }.filter { it.isNotBlank() }
 
-            val markedFloors = detail.floors.map { floor ->
-                val hitUser = floor.authorId.toString() in blockedUids
-                val hitKw = blockedKeywords.any { kw -> floor.content.lowercase().contains(kw) }
-                floor.copy(isBlocked = hitUser || hitKw)
+            // Pre-parse UBB AST off the main UI thread so 144Hz scrolling does ZERO regex work
+            val markedFloors = withContext(Dispatchers.Default) {
+                detail.floors.map { floor ->
+                    val hitUser = floor.authorId.toString() in blockedUids
+                    val hitKw = blockedKeywords.any { kw -> floor.content.lowercase().contains(kw) }
+                    val blocks = UbbParser.parse(floor.content, domain)
+                    val allImgs = (UbbParser.extractImageUrls(blocks) + floor.attachments.map { it.url }).distinct()
+                    floor.copy(
+                        isBlocked = hitUser || hitKw,
+                        parsedBlocks = blocks,
+                        allImages = allImgs
+                    )
+                }
             }
 
             if (detail.tid != 0 && detail.subject.isNotBlank()) {
@@ -218,7 +240,9 @@ class NgaRepository(
                     )
                 )
             }
-            detail.copy(floors = markedFloors)
+            val finalDetail = detail.copy(floors = markedFloors)
+            threadCache["${tid}_${page}_$authorId"] = finalDetail
+            finalDetail
         }
     }
 

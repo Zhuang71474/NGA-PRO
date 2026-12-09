@@ -1,11 +1,18 @@
 package com.zhuang.ngapro
 
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -41,6 +48,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         )
+        requestHighestRefreshRate()
 
         val repo = (application as NgaProApp).repository
 
@@ -52,6 +60,36 @@ class MainActivity : ComponentActivity() {
             NgaProTheme(themeMode = settings.themeMode) {
                 NgaProNavRoot(repo = repo, isWideScreen = isWide)
             }
+        }
+    }
+
+    /**
+     * Requests highest available display refresh rate (120Hz / 144Hz on iQOO 13 LTPO OLED)
+     * so OriginOS does not throttle this app down to 60Hz.
+     */
+    private fun requestHighestRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+
+            val params = window.attributes
+            params.preferredDisplayModeId = bestMode.modeId
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                params.preferredRefreshRate = bestMode.refreshRate
+            }
+            window.attributes = params
         }
     }
 }
@@ -80,7 +118,28 @@ private fun NgaProNavRoot(
         navController.navigate("composer/$fid/$stid/$tid/$pid/$action?prefix=${enc(prefix)}")
     }
 
-    NavHost(navController = navController, startDestination = "main") {
+    // Native iOS/OriginOS-grade snappy horizontal parallax push/pop transitions
+    val animSpec = tween<androidx.compose.ui.unit.IntOffset>(durationMillis = 230, easing = FastOutSlowInEasing)
+    val fadeSpec = tween<Float>(durationMillis = 180)
+
+    NavHost(
+        navController = navController,
+        startDestination = "main",
+        enterTransition = {
+            slideInHorizontally(animationSpec = animSpec) { fullWidth -> fullWidth }
+        },
+        exitTransition = {
+            slideOutHorizontally(animationSpec = animSpec) { fullWidth -> -fullWidth / 4 } +
+                fadeOut(animationSpec = fadeSpec, targetAlpha = 0.85f)
+        },
+        popEnterTransition = {
+            slideInHorizontally(animationSpec = animSpec) { fullWidth -> -fullWidth / 4 } +
+                fadeIn(animationSpec = fadeSpec, initialAlpha = 0.85f)
+        },
+        popExitTransition = {
+            slideOutHorizontally(animationSpec = animSpec) { fullWidth -> fullWidth }
+        }
+    ) {
         composable("main") {
             MainShellScreen(
                 repo = repo,

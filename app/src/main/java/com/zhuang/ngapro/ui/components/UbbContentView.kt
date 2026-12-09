@@ -201,10 +201,10 @@ private fun UbbBlockRenderer(
                 AsyncImage(
                     model = block.thumbUrl,
                     contentDescription = "帖子图片",
-                    contentScale = ContentScale.FillWidth,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 420.dp)
+                        .height(220.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(colors.railBg)
                         .clickable { onImageClick(block.url) }

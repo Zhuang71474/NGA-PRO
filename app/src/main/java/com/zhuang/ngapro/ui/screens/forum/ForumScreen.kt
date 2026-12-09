@@ -1,5 +1,10 @@
 package com.zhuang.ngapro.ui.screens.forum
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,11 +48,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,10 +62,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +85,7 @@ import com.zhuang.ngapro.core.data.model.TopicItem
 import com.zhuang.ngapro.core.data.repo.NgaRepository
 import com.zhuang.ngapro.core.network.NgaJsonCleaner
 import com.zhuang.ngapro.ui.components.BoardIcon
+import com.zhuang.ngapro.ui.components.TopicListSkeleton
 import com.zhuang.ngapro.ui.theme.LocalNgaColors
 import kotlinx.coroutines.launch
 
@@ -88,6 +104,8 @@ fun ForumScreen(
     onOpenNotifications: () -> Unit
 ) {
     val colors = LocalNgaColors.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val favoriteBoards by repo.favoriteBoardsFlow.collectAsState(initial = emptyList())
 
@@ -96,10 +114,10 @@ fun ForumScreen(
     var topics by remember { mutableStateOf<List<TopicItem>>(emptyList()) }
     var page by remember { mutableIntStateOf(1) }
     var isLoading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // 0: 新回复/新发, 1: 置顶, 2: 热帖, 3: 精华
     var selectedSubTab by remember { mutableIntStateOf(0) }
     var sortByPostDate by remember { mutableStateOf(false) }
     var searchMode by remember { mutableStateOf(initialSearchKey.isNotBlank()) }
@@ -111,14 +129,62 @@ fun ForumScreen(
     val isFav = favoriteBoards.any { it.uniqueKey == boardKey }
     val listState = rememberLazyListState()
 
-    fun fetchPage(targetPage: Int, reset: Boolean) {
+    // True Collapsing Header mechanics (0f = expanded, maxCollapsePx = collapsed)
+    val maxCollapsePx = with(density) { 126.dp.toPx() }
+    var headerCollapsePx by remember { mutableFloatStateOf(0f) }
+    var showFabs by remember { mutableStateOf(true) }
+
+    val nestedScrollConnection = remember(maxCollapsePx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val delta = available.y
+                if (delta < -6f) showFabs = false
+                if (delta > 6f) showFabs = true
+
+                // Collapse banner smoothly before scrolling list down
+                if (delta < 0f && headerCollapsePx < maxCollapsePx) {
+                    val prev = headerCollapsePx
+                    headerCollapsePx = (headerCollapsePx - delta).coerceIn(0f, maxCollapsePx)
+                    return Offset(0f, -(headerCollapsePx - prev))
+                }
+                // Expand banner smoothly when at top of list
+                if (delta > 0f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 && headerCollapsePx > 0f) {
+                    val prev = headerCollapsePx
+                    headerCollapsePx = (headerCollapsePx - delta).coerceIn(0f, maxCollapsePx)
+                    return Offset(0f, -(headerCollapsePx - prev))
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    val collapseProgress = (headerCollapsePx / maxCollapsePx).coerceIn(0f, 1f)
+    val expandableHeightDp = with(density) { (maxCollapsePx - headerCollapsePx).toDp() }
+
+    fun fetchPage(targetPage: Int, reset: Boolean, pullRefresh: Boolean = false) {
         scope.launch {
-            if (reset) {
-                isLoading = true
+            if (pullRefresh) {
+                isRefreshing = true
+            } else if (reset) {
+                val cacheKey = "${fid}_${stid}_${selectedSubTab == 3}_${selectedSubTab == 0 && sortByPostDate}_false_0_false"
+                val cached = if (searchKey.isBlank()) repo.getCachedTopicList(cacheKey) else null
+                if (cached != null && cached.topics.isNotEmpty()) {
+                    if (cached.forumName.isNotBlank()) boardName = cached.forumName
+                    if (cached.subBoards.isNotEmpty()) subBoards = cached.subBoards
+                    topics = when (selectedSubTab) {
+                        1 -> cached.topics.filter { it.isPinned || it.titleColorHex != null }
+                        2 -> cached.topics.sortedByDescending { it.replies }
+                        else -> cached.topics
+                    }
+                    isLoading = false
+                } else {
+                    isLoading = true
+                }
                 errorMsg = null
             } else {
                 isLoadingMore = true
             }
+
             val result = repo.loadTopicList(
                 fid = fid,
                 stid = stid,
@@ -138,9 +204,10 @@ fun ForumScreen(
                 topics = if (reset) incoming else (topics + incoming).distinctBy { it.tid }
                 page = targetPage
             }.onFailure {
-                errorMsg = it.message ?: "加载失败"
+                if (topics.isEmpty()) errorMsg = it.message ?: "加载失败"
             }
             isLoading = false
+            isRefreshing = false
             isLoadingMore = false
         }
     }
@@ -152,7 +219,7 @@ fun ForumScreen(
     val shouldLoadMore by remember {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            !isLoading && !isLoadingMore && topics.isNotEmpty() && lastVisible >= topics.size - 4 && selectedSubTab != 1
+            !isLoading && !isLoadingMore && topics.isNotEmpty() && lastVisible >= topics.size - 5 && selectedSubTab != 1
         }
     }
     LaunchedEffect(shouldLoadMore) {
@@ -163,9 +230,10 @@ fun ForumScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg)
+            .nestedScroll(nestedScrollConnection)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Official Screenshot 3 Immersive Dark Atmospheric Board Header
+            // Smooth Collapsing Dark Atmospheric Board Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -175,10 +243,9 @@ fun ForumScreen(
                         )
                     )
                     .statusBarsPadding()
-                    .padding(bottom = 14.dp)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Top action row
+                    // Always-pinned compact action bar (shows collapsed board title as banner folds!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -224,7 +291,17 @@ fun ForumScreen(
                                 Icon(Icons.Default.Close, contentDescription = "关闭搜索", tint = Color.White)
                             }
                         } else {
-                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = boardName,
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alpha(collapseProgress)
+                            )
                             IconButton(onClick = { searchMode = true }) {
                                 Icon(Icons.Default.Search, contentDescription = "版内搜索", tint = Color.White)
                             }
@@ -237,72 +314,79 @@ fun ForumScreen(
                         }
                     }
 
-                    // Board Icon + Name + 收藏 Pill (Screenshot 3)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val bInfo = BoardInfo(fid = fid, stid = stid, name = boardName)
-                        BoardIcon(
-                            iconUrl = bInfo.iconUrl,
-                            boardName = boardName,
-                            size = 56.dp,
-                            cornerRadius = 12.dp,
-                            showLightFrame = true
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = boardName,
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
+                    // Collapsible banner portion (folds seamlessly to 0dp on scroll up)
+                    if (expandableHeightDp > 1.dp) {
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(
-                                    1.dp,
-                                    if (isFav) colors.accentGold else Color.White.copy(alpha = 0.7f),
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .background(if (isFav) colors.accentGold.copy(alpha = 0.18f) else Color.Transparent)
-                                .clickable {
-                                    scope.launch { repo.toggleFavoriteBoard(bInfo, isFav) }
-                                }
-                                .padding(horizontal = 16.dp, vertical = 5.dp)
+                                .fillMaxWidth()
+                                .height(expandableHeightDp)
+                                .alpha(1f - collapseProgress)
                         ) {
-                            Text(
-                                text = if (isFav) "已收藏" else "收藏",
-                                color = if (isFav) colors.accentGold else Color.White,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Shortcut Pills Row: 版块说明 > | 版头 > | 子版面 > (Screenshot 3)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HeaderPillButton("版块说明") { showBoardInfoDialog = true }
-                        HeaderPillButton("版头") { selectedSubTab = 1 }
-                        HeaderPillButton("子版面${if (subBoards.isNotEmpty()) "(${subBoards.size})" else ""}") {
-                            showSubBoardSheet = true
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val bInfo = BoardInfo(fid = fid, stid = stid, name = boardName)
+                                BoardIcon(
+                                    iconUrl = bInfo.iconUrl,
+                                    boardName = boardName,
+                                    size = 54.dp,
+                                    cornerRadius = 12.dp,
+                                    showLightFrame = true
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Text(
+                                    text = boardName,
+                                    color = Color.White,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .border(
+                                            1.dp,
+                                            if (isFav) colors.accentGold else Color.White.copy(alpha = 0.7f),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .background(if (isFav) colors.accentGold.copy(alpha = 0.18f) else Color.Transparent)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            scope.launch { repo.toggleFavoriteBoard(bInfo, isFav) }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFav) "已收藏" else "收藏",
+                                        color = if (isFav) colors.accentGold else Color.White,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HeaderPillButton("版块说明") { showBoardInfoDialog = true }
+                                HeaderPillButton("版头") { selectedSubTab = 1 }
+                                HeaderPillButton("子版面${if (subBoards.isNotEmpty()) "(${subBoards.size})" else ""}") {
+                                    showSubBoardSheet = true
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Official Sub-tab bar on Warm Cream: 新回复↕ | 置顶 | 热帖 | 精华 (Screenshot 3)
+            // Pinned Sub-tab bar on Warm Cream
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -322,13 +406,14 @@ fun ForumScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (idx == 0 && selectedSubTab == 0) {
                                     sortByPostDate = !sortByPostDate
                                 } else {
                                     selectedSubTab = idx
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -358,54 +443,65 @@ fun ForumScreen(
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-            // Topic List
-            when {
-                isLoading && topics.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colors.accentGold)
+            // Pull-to-Refresh Topic List
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    fetchPage(1, reset = true, pullRefresh = true)
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when {
+                    isLoading && topics.isEmpty() -> {
+                        TopicListSkeleton(count = 9)
                     }
-                }
 
-                errorMsg != null && topics.isEmpty() -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
-                        Spacer(Modifier.height(10.dp))
-                        TextButton(onClick = { fetchPage(1, reset = true) }) {
-                            Text("重新加载", color = colors.authorGold)
+                    errorMsg != null && topics.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
+                            Spacer(Modifier.height(10.dp))
+                            TextButton(onClick = { fetchPage(1, reset = true) }) {
+                                Text("重新加载", color = colors.authorGold)
+                            }
                         }
                     }
-                }
 
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = 88.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.cardBg)
-                    ) {
-                        items(topics, key = { it.tid }) { topic ->
-                            ForumTopicRow(
-                                topic = topic,
-                                onClick = { onOpenThread(topic.tid, topic.fid, topic.subject, boardName) }
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        }
-                        if (isLoadingMore) {
-                            item {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(color = colors.accentGold, modifier = Modifier.size(24.dp))
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(bottom = 88.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.cardBg)
+                        ) {
+                            items(
+                                items = topics,
+                                key = { it.tid },
+                                contentType = { "forum_topic" }
+                            ) { topic ->
+                                ForumTopicRow(
+                                    topic = topic,
+                                    onClick = { onOpenThread(topic.tid, topic.fid, topic.subject, boardName) }
+                                )
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                            }
+                            if (isLoadingMore) {
+                                item(contentType = "footer") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = colors.accentGold, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                    }
                                 }
                             }
                         }
@@ -414,34 +510,43 @@ fun ForumScreen(
             }
         }
 
-        // Signature Dual Dark Floating Buttons: Refresh + Compose (Screenshot 3!)
-        Row(
+        // Auto-hiding Dual Dark Floating Buttons (Screenshot 3!)
+        AnimatedVisibility(
+            visible = showFabs,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(end = 16.dp, bottom = 18.dp)
         ) {
-            FloatingActionButton(
-                onClick = {
-                    scope.launch { listState.scrollToItem(0) }
-                    fetchPage(1, reset = true)
-                },
-                shape = CircleShape,
-                containerColor = colors.fabBg,
-                contentColor = colors.fabIcon,
-                modifier = Modifier.size(50.dp)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = "刷新", modifier = Modifier.size(24.dp))
-            }
-            FloatingActionButton(
-                onClick = { onComposeNewTopic(fid, stid) },
-                shape = CircleShape,
-                containerColor = colors.fabBg,
-                contentColor = colors.fabIcon,
-                modifier = Modifier.size(50.dp)
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = "发新帖", modifier = Modifier.size(22.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FloatingActionButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch { listState.animateScrollToItem(0) }
+                        headerCollapsePx = 0f
+                        fetchPage(1, reset = true, pullRefresh = true)
+                    },
+                    shape = CircleShape,
+                    containerColor = colors.fabBg,
+                    contentColor = colors.fabIcon,
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新", modifier = Modifier.size(24.dp))
+                }
+                FloatingActionButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onComposeNewTopic(fid, stid)
+                    },
+                    shape = CircleShape,
+                    containerColor = colors.fabBg,
+                    contentColor = colors.fabIcon,
+                    modifier = Modifier.size(50.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "发新帖", modifier = Modifier.size(22.dp))
+                }
             }
         }
     }
@@ -477,7 +582,7 @@ fun ForumScreen(
                                         )
                                     )
                                 }
-                                .padding(vertical = 11.dp),
+                                .padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -499,7 +604,7 @@ fun ForumScreen(
         AlertDialog(
             onDismissRequest = { showBoardInfoDialog = false },
             title = { Text(boardName) },
-            text = { Text("版块 FID: $fid${if (stid != 0) "  |  STID: $stid" else ""}\n已启用 NGA玩家社区PRO 零广告纯净模式。") },
+            text = { Text("版块 FID: $fid${if (stid != 0) "  |  STID: $stid" else ""}\n已启用 NGA玩家社区PRO 零广告满帧模式。") },
             confirmButton = {
                 TextButton(onClick = { showBoardInfoDialog = false }) { Text("知道了") }
             }
@@ -533,7 +638,7 @@ private fun ForumTopicRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Text(
             text = topic.subject,

@@ -3,6 +3,11 @@ package com.zhuang.ngapro.ui.screens.thread
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +48,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,9 +57,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +71,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,10 +91,12 @@ import com.zhuang.ngapro.core.data.repo.NgaRepository
 import com.zhuang.ngapro.core.ubb.UbbParser
 import com.zhuang.ngapro.ui.components.AiSummarySheet
 import com.zhuang.ngapro.ui.components.ImageGalleryOverlay
+import com.zhuang.ngapro.ui.components.ThreadDetailSkeleton
 import com.zhuang.ngapro.ui.components.UbbContentView
 import com.zhuang.ngapro.ui.theme.LocalNgaColors
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThreadDetailScreen(
     repo: NgaRepository,
@@ -95,22 +111,26 @@ fun ThreadDetailScreen(
 ) {
     val colors = LocalNgaColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val settings by repo.settingsFlow.collectAsState(initial = AppSettings())
 
     var detail by remember { mutableStateOf<ThreadDetailResult?>(null) }
+    var loadedFloors by remember { mutableStateOf<List<FloorItem>>(emptyList()) }
     var currentPage by remember { mutableIntStateOf(1) }
+    var highestLoadedPage by remember { mutableIntStateOf(1) }
     var onlyOp by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var isAppendingNext by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showPageJumpDialog by remember { mutableStateOf(false) }
+    var showBottomControls by remember { mutableStateOf(true) }
 
-    // Image gallery state
     var galleryImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var galleryStartIdx by remember { mutableIntStateOf(0) }
 
-    // AI Summary Sheet state
     var showAiSheet by remember { mutableStateOf(false) }
     var aiLoading by remember { mutableStateOf(false) }
     var aiText by remember { mutableStateOf<String?>(null) }
@@ -118,10 +138,41 @@ fun ThreadDetailScreen(
 
     val listState = rememberLazyListState()
 
-    fun loadPage(page: Int, filterAuthorId: Int = if (onlyOp) detail?.authorId ?: 0 else 0) {
+    val controlsScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -10f) showBottomControls = false
+                if (available.y > 10f) showBottomControls = true
+                return Offset.Zero
+            }
+        }
+    }
+
+    fun loadPage(
+        page: Int,
+        filterAuthorId: Int = if (onlyOp) detail?.authorId ?: 0 else 0,
+        append: Boolean = false,
+        pullRefresh: Boolean = false
+    ) {
         scope.launch {
-            isLoading = true
-            errorMsg = null
+            if (pullRefresh) {
+                isRefreshing = true
+            } else if (append) {
+                isAppendingNext = true
+            } else {
+                val cached = repo.getCachedThreadDetail(tid, page, filterAuthorId)
+                if (cached != null && cached.floors.isNotEmpty()) {
+                    detail = cached
+                    loadedFloors = cached.floors
+                    currentPage = page
+                    highestLoadedPage = page
+                    isLoading = false
+                } else {
+                    isLoading = true
+                }
+                errorMsg = null
+            }
+
             repo.loadThreadDetail(
                 tid = tid,
                 page = page,
@@ -129,21 +180,33 @@ fun ThreadDetailScreen(
                 boardNameHint = boardNameHint
             ).onSuccess { res ->
                 detail = res
-                currentPage = page
-                listState.scrollToItem(0)
+                if (append) {
+                    loadedFloors = (loadedFloors + res.floors).distinctBy { "${it.pid}_${it.lou}" }
+                    highestLoadedPage = page
+                    currentPage = page
+                } else {
+                    loadedFloors = res.floors
+                    currentPage = page
+                    highestLoadedPage = page
+                    if (!pullRefresh) listState.scrollToItem(0)
+                }
             }.onFailure {
-                errorMsg = it.message ?: "帖子加载失败"
+                if (loadedFloors.isEmpty()) errorMsg = it.message ?: "帖子加载失败"
             }
             isLoading = false
+            isRefreshing = false
+            isAppendingNext = false
         }
     }
 
     fun triggerAiSummary() {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         showAiSheet = true
         aiLoading = true
         aiError = null
         scope.launch {
-            repo.summarizeThread(tid, detail?.subject ?: subjectHint, detail)
+            val snapshot = detail?.copy(floors = loadedFloors)
+            repo.summarizeThread(tid, detail?.subject ?: subjectHint, snapshot)
                 .onSuccess { aiText = it }
                 .onFailure { aiError = it.message ?: "AI 总结失败" }
             aiLoading = false
@@ -151,19 +214,34 @@ fun ThreadDetailScreen(
     }
 
     LaunchedEffect(tid) {
-        loadPage(1, 0)
+        loadPage(1, 0, append = false)
     }
 
     val totalPages = detail?.totalPages?.coerceAtLeast(1) ?: 1
     val effectiveFid = detail?.fid?.takeIf { it != 0 } ?: fidHint
 
+    // Seamless continuous scroll pagination: automatically loads next page when approaching bottom!
+    val shouldAutoAppend by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            !isLoading && !isAppendingNext && loadedFloors.isNotEmpty() &&
+                highestLoadedPage < totalPages && lastVisible >= loadedFloors.size - 3
+        }
+    }
+    LaunchedEffect(shouldAutoAppend) {
+        if (shouldAutoAppend) {
+            loadPage(highestLoadedPage + 1, append = true)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvasBg)
+            .nestedScroll(controlsScrollConnection)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Official Screenshot 4 Dark Top Bar: < 主题 | [楼主] [AI] [···]
+            // Official Dark Top Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -184,17 +262,17 @@ fun ThreadDetailScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Official 「楼主」 pill toggle (Screenshot 4)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(if (onlyOp) colors.accentGold else Color(0xFF423A32))
                         .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val next = !onlyOp
                             onlyOp = next
-                            loadPage(1, if (next) detail?.authorId ?: 0 else 0)
+                            loadPage(1, if (next) detail?.authorId ?: 0 else 0, append = false)
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "楼主",
@@ -206,14 +284,13 @@ fun ThreadDetailScreen(
 
                 Spacer(Modifier.width(8.dp))
 
-                // PRO AI Summary Pill
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF2D2518))
                         .border(0.8.dp, colors.accentGold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                         .clickable { triggerAiSummary() }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = "AI总结", tint = colors.accentGold, modifier = Modifier.size(13.dp))
@@ -240,7 +317,7 @@ fun ThreadDetailScreen(
                             text = { Text("刷新当前页") },
                             onClick = {
                                 showMenu = false
-                                loadPage(currentPage)
+                                loadPage(currentPage, pullRefresh = true)
                             }
                         )
                         DropdownMenuItem(
@@ -270,172 +347,227 @@ fun ThreadDetailScreen(
                 }
             }
 
-            when {
-                isLoading && detail == null -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colors.accentGold)
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    loadPage(1, pullRefresh = true)
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when {
+                    isLoading && loadedFloors.isEmpty() -> {
+                        ThreadDetailSkeleton(count = 4)
                     }
-                }
 
-                errorMsg != null && detail == null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
-                        Spacer(Modifier.height(10.dp))
-                        TextButton(onClick = { loadPage(currentPage) }) {
-                            Text("重试", color = colors.authorGold)
+                    errorMsg != null && loadedFloors.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(errorMsg ?: "加载失败", color = colors.textSecondary, fontSize = 14.sp)
+                            Spacer(Modifier.height(10.dp))
+                            TextButton(onClick = { loadPage(currentPage) }) {
+                                Text("重试", color = colors.authorGold)
+                            }
                         }
                     }
-                }
 
-                else -> {
-                    val floors = detail?.floors.orEmpty()
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(bottom = 96.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        // Thread Title Banner (Screenshot 4)
-                        item {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.cardBg)
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = detail?.subject?.ifBlank { subjectHint } ?: subjectHint,
-                                    color = colors.textPrimary,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    lineHeight = 27.sp
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(bottom = 96.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            item(key = "header_title", contentType = "title") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.cardBg)
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Text(
+                                        text = detail?.subject?.ifBlank { subjectHint } ?: subjectHint,
+                                        color = colors.textPrimary,
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 27.sp
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                            }
+
+                            items(
+                                items = loadedFloors,
+                                key = { "${it.pid}_${it.lou}" },
+                                contentType = { "floor" }
+                            ) { floor ->
+                                FloorCard(
+                                    floor = floor,
+                                    opAuthorId = detail?.authorId ?: 0,
+                                    fontSizeSp = settings.fontSizeSp,
+                                    showImages = settings.showImages,
+                                    ngaDomain = settings.domain,
+                                    onImageClick = { clickedUrl, allUrls ->
+                                        galleryImages = allUrls
+                                        galleryStartIdx = allUrls.indexOf(clickedUrl).coerceAtLeast(0)
+                                    },
+                                    onLinkClick = { url ->
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        }
+                                    },
+                                    onTopicClick = { nextTid ->
+                                        onOpenThread(nextTid, 0, "主题 $nextTid", "")
+                                    },
+                                    onVote = { like ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            val msg = repo.voteFloor(tid, floor.pid, like)
+                                                .fold({ it }, { it.message ?: "操作失败" })
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onQuoteReply = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val prefix = "[quote][pid=${floor.pid},${floor.tid},$currentPage]Reply[/pid] [b]Post by [uid=${floor.authorId}]${floor.author}[/uid] (${floor.postDate}):[/b]\n\n${floor.content.take(120)}[/quote]\n"
+                                        onReply(effectiveFid, tid, floor.pid, "quote", prefix)
+                                    },
+                                    onComment = {
+                                        onReply(effectiveFid, tid, floor.pid, "comment", "")
+                                    },
+                                    onBlockAuthor = {
+                                        scope.launch {
+                                            repo.blockUser(floor.authorId.toString(), floor.author)
+                                            Toast.makeText(context, "已屏蔽 ${floor.author}", Toast.LENGTH_SHORT).show()
+                                            loadPage(currentPage)
+                                        }
+                                    }
+                                )
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .background(colors.canvasBg)
                                 )
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        }
 
-                        // Floor Cards (ZERO ad gaps between floors!)
-                        items(floors, key = { "${it.pid}_${it.lou}" }) { floor ->
-                            FloorCard(
-                                floor = floor,
-                                opAuthorId = detail?.authorId ?: 0,
-                                fontSizeSp = settings.fontSizeSp,
-                                showImages = settings.showImages,
-                                ngaDomain = settings.domain,
-                                onImageClick = { clickedUrl, allUrls ->
-                                    galleryImages = allUrls
-                                    galleryStartIdx = allUrls.indexOf(clickedUrl).coerceAtLeast(0)
-                                },
-                                onLinkClick = { url ->
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }
-                                },
-                                onTopicClick = { nextTid ->
-                                    onOpenThread(nextTid, 0, "主题 $nextTid", "")
-                                },
-                                onVote = { like ->
-                                    scope.launch {
-                                        val msg = repo.voteFloor(tid, floor.pid, like)
-                                            .fold({ it }, { it.message ?: "操作失败" })
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onQuoteReply = {
-                                    val prefix = "[quote][pid=${floor.pid},${floor.tid},$currentPage]Reply[/pid] [b]Post by [uid=${floor.authorId}]${floor.author}[/uid] (${floor.postDate}):[/b]\n\n${floor.content.take(120)}[/quote]\n"
-                                    onReply(effectiveFid, tid, floor.pid, "quote", prefix)
-                                },
-                                onComment = {
-                                    onReply(effectiveFid, tid, floor.pid, "comment", "")
-                                },
-                                onBlockAuthor = {
-                                    scope.launch {
-                                        repo.blockUser(floor.authorId.toString(), floor.author)
-                                        Toast.makeText(context, "已屏蔽 ${floor.author}", Toast.LENGTH_SHORT).show()
-                                        loadPage(currentPage)
+                            if (isAppendingNext) {
+                                item(contentType = "loading_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = colors.accentGold, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                                     }
                                 }
-                            )
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(8.dp)
-                                    .background(colors.canvasBg)
-                            )
+                            } else if (highestLoadedPage >= totalPages && loadedFloors.isNotEmpty()) {
+                                item(contentType = "end_cap") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("— 已加载全部 $totalPages 页 —", color = colors.textSecondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Official Screenshot 4 Signature Bottom Floating Dark Capsule `< 1/N >` + Edit Pen FAB
-        Row(
+        // Auto-hiding Signature Bottom Floating Dark Capsule `< 1/N >` + Reply FAB
+        AnimatedVisibility(
+            visible = showBottomControls,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(end = 16.dp, bottom = 18.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(colors.fabBg)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                IconButton(
-                    onClick = { if (currentPage > 1) loadPage(currentPage - 1) },
-                    enabled = currentPage > 1,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ChevronLeft,
-                        contentDescription = "上一页",
-                        tint = if (currentPage > 1) colors.topBarContent else colors.topBarMuted
-                    )
-                }
-                Text(
-                    text = "$currentPage/$totalPages",
-                    color = colors.fabIcon,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                Row(
                     modifier = Modifier
-                        .clickable { showPageJumpDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-                IconButton(
-                    onClick = { if (currentPage < totalPages) loadPage(currentPage + 1) },
-                    enabled = currentPage < totalPages,
-                    modifier = Modifier.size(38.dp)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(colors.fabBg)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        Icons.Default.ChevronRight,
-                        contentDescription = "下一页",
-                        tint = if (currentPage < totalPages) colors.topBarContent else colors.topBarMuted
+                    IconButton(
+                        onClick = {
+                            if (currentPage > 1) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                loadPage(currentPage - 1, append = false)
+                            }
+                        },
+                        enabled = currentPage > 1,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ChevronLeft,
+                            contentDescription = "上一页",
+                            tint = if (currentPage > 1) colors.topBarContent else colors.topBarMuted
+                        )
+                    }
+                    Text(
+                        text = "$currentPage/$totalPages",
+                        color = colors.fabIcon,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showPageJumpDialog = true
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     )
+                    IconButton(
+                        onClick = {
+                            if (currentPage < totalPages) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                loadPage(currentPage + 1, append = false)
+                            }
+                        },
+                        enabled = currentPage < totalPages,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = "下一页",
+                            tint = if (currentPage < totalPages) colors.topBarContent else colors.topBarMuted
+                        )
+                    }
                 }
-            }
 
-            FloatingActionButton(
-                onClick = { onReply(effectiveFid, tid, 0, "reply", "") },
-                shape = CircleShape,
-                containerColor = colors.fabBg,
-                contentColor = colors.fabIcon,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = "回复主题", modifier = Modifier.size(22.dp))
+                FloatingActionButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onReply(effectiveFid, tid, 0, "reply", "")
+                    },
+                    shape = CircleShape,
+                    containerColor = colors.fabBg,
+                    contentColor = colors.fabIcon,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "回复主题", modifier = Modifier.size(22.dp))
+                }
             }
         }
     }
 
-    // Jump-to-page slider dialog
     if (showPageJumpDialog) {
         var sliderVal by remember { mutableIntStateOf(currentPage) }
         AlertDialog(
@@ -461,7 +593,7 @@ fun ThreadDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showPageJumpDialog = false
-                    loadPage(sliderVal)
+                    loadPage(sliderVal, append = false)
                 }) { Text("跳转") }
             },
             dismissButton = {
@@ -532,11 +664,12 @@ private fun FloorCard(
         return
     }
 
-    val blocks = remember(floor.content, ngaDomain) {
-        UbbParser.parse(floor.content, ngaDomain)
+    // Use pre-parsed UBB blocks computed on background thread (ZERO regex work during 144Hz scroll!)
+    val blocks = floor.parsedBlocks.ifEmpty {
+        remember(floor.pid, ngaDomain) { UbbParser.parse(floor.content, ngaDomain) }
     }
-    val allFloorImages = remember(blocks, floor.attachments) {
-        (UbbParser.extractImageUrls(blocks) + floor.attachments.map { it.url }).distinct()
+    val allFloorImages = floor.allImages.ifEmpty {
+        remember(floor.pid) { (UbbParser.extractImageUrls(blocks) + floor.attachments.map { it.url }).distinct() }
     }
 
     Column(
@@ -545,7 +678,6 @@ private fun FloorCard(
             .background(colors.cardBg)
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        // Author Header Row (Screenshot 4)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -599,7 +731,6 @@ private fun FloorCard(
                 Text(metaText.trim(), color = colors.textSecondary, fontSize = 12.sp)
             }
 
-            // Right badge: Floor number (`1楼`, `2楼`) or OP label
             if (floor.lou == 0) {
                 Text(
                     text = "主楼",
@@ -620,7 +751,6 @@ private fun FloorCard(
 
         Spacer(Modifier.height(12.dp))
 
-        // Floor Body (144Hz Native Compose UBB)
         UbbContentView(
             blocks = blocks,
             fontSizeSp = fontSizeSp,
@@ -630,7 +760,6 @@ private fun FloorCard(
             onTopicClick = onTopicClick
         )
 
-        // Extra Attachments not embedded inline
         val inlineSet = remember(blocks) { UbbParser.extractImageUrls(blocks).toSet() }
         val extraAttachments = floor.attachments.filter { it.url !in inlineSet }
         if (extraAttachments.isNotEmpty() && showImages) {
@@ -640,17 +769,18 @@ private fun FloorCard(
                     AsyncImage(
                         model = att.thumbUrl,
                         contentDescription = att.name,
-                        contentScale = ContentScale.FillWidth,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(220.dp)
                             .clip(RoundedCornerShape(8.dp))
+                            .background(colors.railBg)
                             .clickable { onImageClick(att.url, allFloorImages) }
                     )
                 }
             }
         }
 
-        // Comments / 贴条
         if (floor.comments.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Column(
@@ -675,7 +805,6 @@ private fun FloorCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // Right-aligned timestamp + client icon (Screenshot 4)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -695,19 +824,20 @@ private fun FloorCard(
 
         Spacer(Modifier.height(8.dp))
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // Official Floor Action Footer Row (Screenshot 4: 👍 👎 ... 💬 +)
+        // Enlarged comfortable tap targets for floor actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onVote(true) }
-                        .padding(vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.ThumbUpOffAlt, contentDescription = "赞", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
@@ -718,8 +848,9 @@ private fun FloorCard(
                 }
                 Row(
                     modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onVote(false) }
-                        .padding(vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.ThumbDownOffAlt, contentDescription = "踩", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
@@ -730,24 +861,24 @@ private fun FloorCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.ChatBubbleOutline,
-                    contentDescription = "引用回复",
-                    tint = colors.textSecondary,
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
                     modifier = Modifier
-                        .size(19.dp)
+                        .clip(CircleShape)
                         .clickable { onQuoteReply() }
-                )
+                        .padding(8.dp)
+                ) {
+                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "引用回复", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                }
                 Box {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = "更多操作",
-                        tint = colors.textSecondary,
+                    Box(
                         modifier = Modifier
-                            .size(21.dp)
+                            .clip(CircleShape)
                             .clickable { showFloorMenu = true }
-                    )
+                            .padding(8.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "更多操作", tint = colors.textSecondary, modifier = Modifier.size(21.dp))
+                    }
                     DropdownMenu(expanded = showFloorMenu, onDismissRequest = { showFloorMenu = false }) {
                         DropdownMenuItem(
                             text = { Text("发表贴条") },
