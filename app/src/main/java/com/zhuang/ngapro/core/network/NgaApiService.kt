@@ -168,12 +168,25 @@ class NgaApiService(private val http: NgaHttpClient) {
         authorId: Int = 0,
         pid: Int = 0
     ): Result<ThreadDetailResult> = runCatching {
-        val sb = StringBuilder("${http.baseDomain()}/read.php?page=$page&__output=8&noprefix&v2")
-        if (tid != 0) sb.append("&tid=$tid")
-        if (pid != 0) sb.append("&pid=$pid")
-        if (authorId != 0) sb.append("&authorid=$authorId")
-        val raw = http.getGbk(sb.toString())
-        parseThreadDetail(raw, page)
+        val params = buildString {
+            append("page=$page&noprefix&v2")
+            if (tid != 0) append("&tid=$tid")
+            if (pid != 0) append("&pid=$pid")
+            if (authorId != 0) append("&authorid=$authorId")
+        }
+        val url8 = "${http.baseDomain()}/read.php?$params&__output=8"
+        val firstTry = runCatching {
+            val raw = http.getGbk(url8)
+            parseThreadDetail(raw, page)
+        }
+        if (firstTry.isSuccess) {
+            firstTry.getOrThrow()
+        } else {
+            // Fallback to UTF-8 standard JSON (__output=11) if __output=8 has malformed/truncated payload
+            val url11 = "${http.baseDomain()}/read.php?$params&__output=11"
+            val rawUtf8 = http.getUtf8(url11)
+            parseThreadDetail(rawUtf8, page)
+        }
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {

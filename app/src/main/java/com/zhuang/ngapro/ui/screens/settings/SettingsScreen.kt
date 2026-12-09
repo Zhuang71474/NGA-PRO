@@ -287,7 +287,7 @@ fun SettingsScreen(
             // 5. 关于与协议
             SettingsSectionCard(title = "关于 NGA玩家社区PRO") {
                 Text(
-                    text = "版本 1.1.0 · 专为 iQOO 13（Android 15 / 144Hz + R8优化）深度调校\n" +
+                    text = "版本 1.1.1 · 专为 iQOO 13（Android 15 / 144Hz + R8优化）深度调校\n" +
                         "零开屏广告 · 零信息流广告 · 零楼层间广告\n" +
                         "网络协议与表情资源参考开源项目 ymback/NGA-CLIENT-VER-OPEN-SOURCE（GPL-2.0）。",
                     color = colors.textSecondary,

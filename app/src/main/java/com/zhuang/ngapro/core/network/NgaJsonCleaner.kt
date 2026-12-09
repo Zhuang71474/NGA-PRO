@@ -12,7 +12,6 @@ object NgaJsonCleaner {
     private const val ANONY_SUFFIX =
         "王李张刘陈杨黄吴赵周徐孙马朱胡林郭何高罗郑梁谢宋唐许邓冯韩曹曾彭萧蔡潘田董袁于余叶蒋杜苏魏程吕丁沈任姚卢傅钟姜崔谭廖范汪陆金石戴贾韦夏邱方侯邹熊孟秦白江阎薛尹段雷黎史龙陶贺顾毛郝龚邵万钱严赖覃洪武莫孔汤向常温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧耿关兰焦俞左柳甘祝包宁尚符舒阮柯纪梅童凌毕单季裴霍涂成苗谷盛曲翁冉骆蓝路游辛靳管柴蒙鲍华喻祁蒲房滕屈饶解牟艾尤阳时穆农司卓古吉缪简车项连芦麦褚娄窦戚岑景党宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝"
 
-    private val CONTROL_CHARS = Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]")
     private val JS_COMMENT_TAG = Regex("/\\*\\\$js\\\$\\*/")
     private val PLUS_CONTENT = Regex("\"content\":\\+(\\d+)([,}])")
     private val PLUS_SUBJECT = Regex("\"subject\":\\+(\\d+)([,}])")
@@ -20,13 +19,18 @@ object NgaJsonCleaner {
     private val LEADING_ZERO_SUBJECT = Regex("\"subject\":(0\\d+)([,}])")
     private val LEADING_ZERO_AUTHOR = Regex("\"author\":(0\\d+)([,}])")
     private val BAD_ALTER_INFO = Regex("\"alterinfo\":\"\\[(\\w|\\s)+]\\s+\",")
+    private val UNQUOTED_NUM_KEY = Regex("([{,]\\s*)(\\d+)\\s*:")
+    private val TRAILING_COMMA = Regex(",\\s*([}\\]])")
     private val DICE_REGEX = Regex("\\[dice](.+?)\\[/dice]", RegexOption.IGNORE_CASE)
 
     /**
-     * Cleans NGA's notoriously non-standard JS/JSON responses into strict RFC-8259 JSON.
+     * Cleans NGA's notoriously non-standard JS/JSON responses into strict RFC-8259 JSON
+     * using a stateful character scanner that repairs raw tabs/newlines, invalid escapes,
+     * unescaped interior double quotes, unquoted numeric keys, and trailing commas.
      */
     fun cleanRawJson(raw: String): String {
         var js = raw.trim()
+        if (js.startsWith("\uFEFF")) js = js.removePrefix("\uFEFF")
         if (js.startsWith("window.script_muti_get_var_store=")) {
             js = js.removePrefix("window.script_muti_get_var_store=")
         }
@@ -41,13 +45,138 @@ object NgaJsonCleaner {
             .replace(LEADING_ZERO_SUBJECT, "\"subject\":\"$1\"$2")
             .replace(LEADING_ZERO_AUTHOR, "\"author\":\"$1\"$2")
             .replace(BAD_ALTER_INFO, "")
-            .replace(CONTROL_CHARS, "")
             .trim()
-        // Strip trailing semicolon if present
         if (js.endsWith(";")) {
             js = js.dropLast(1).trim()
         }
-        return js
+        val repaired = repairJsonStrings(js)
+        return repaired
+            .replace(UNQUOTED_NUM_KEY, "$1\"$2\":")
+            .replace(TRAILING_COMMA, "$1")
+    }
+
+    private fun repairJsonStrings(input: String): String {
+        val sb = StringBuilder(input.length + 64)
+        var inString = false
+        var i = 0
+        val len = input.length
+
+        while (i < len) {
+            val ch = input[i]
+            if (!inString) {
+                when {
+                    ch == '"' -> {
+                        inString = true
+                        sb.append(ch)
+                    }
+                    ch.code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r' -> {
+                        // Drop stray non-whitespace control chars outside strings
+                    }
+                    else -> sb.append(ch)
+                }
+                i++
+            } else {
+                when (ch) {
+                    '\\' -> {
+                        if (i + 1 < len) {
+                            val next = input[i + 1]
+                            when (next) {
+                                '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> {
+                                    sb.append('\\').append(next)
+                                    i += 2
+                                }
+                                'u' -> {
+                                    // Verify valid 4-hex unicode escape
+                                    val hexOk = i + 5 < len && (2..5).all { offset ->
+                                        val h = input[i + offset]
+                                        h in '0'..'9' || h in 'a'..'f' || h in 'A'..'F'
+                                    }
+                                    if (hexOk) {
+                                        sb.append(input, i, i + 6)
+                                        i += 6
+                                    } else {
+                                        sb.append("\\\\u")
+                                        i += 2
+                                    }
+                                }
+                                '\'' -> {
+                                    // JS allows \' inside double quotes, strict JSON does not
+                                    sb.append('\'')
+                                    i += 2
+                                }
+                                else -> {
+                                    // Escape lone/invalid backslash
+                                    sb.append("\\\\").append(next)
+                                    i += 2
+                                }
+                            }
+                        } else {
+                            sb.append("\\\\")
+                            i++
+                        }
+                    }
+                    '"' -> {
+                        // Verify if this quote really closes the JSON string or is a rogue unescaped quote
+                        val nextNonWs = findNextNonWhitespace(input, i + 1)
+                        val isLikelyClosing = when (nextNonWs) {
+                            null, ':', '}', ']' -> true
+                            ',' -> isValidTokenAfterComma(input, i + 1)
+                            else -> false
+                        }
+                        if (isLikelyClosing) {
+                            inString = false
+                            sb.append('"')
+                        } else {
+                            sb.append("\\\"")
+                        }
+                        i++
+                    }
+                    '\t' -> {
+                        sb.append("\\t")
+                        i++
+                    }
+                    '\n' -> {
+                        sb.append("\\n")
+                        i++
+                    }
+                    '\r' -> {
+                        i++
+                    }
+                    else -> {
+                        if (ch.code >= 0x20) {
+                            sb.append(ch)
+                        }
+                        i++
+                    }
+                }
+            }
+        }
+        if (inString) {
+            sb.append('"')
+        }
+        return sb.toString()
+    }
+
+    private fun findNextNonWhitespace(s: String, start: Int): Char? {
+        var idx = start
+        while (idx < s.length) {
+            val c = s[idx]
+            if (!c.isWhitespace()) return c
+            idx++
+        }
+        return null
+    }
+
+    private fun isValidTokenAfterComma(s: String, quoteIdxPlusOne: Int): Boolean {
+        var idx = quoteIdxPlusOne
+        while (idx < s.length && s[idx].isWhitespace()) idx++
+        if (idx >= s.length || s[idx] != ',') return false
+        idx++
+        while (idx < s.length && s[idx].isWhitespace()) idx++
+        if (idx >= s.length) return true
+        val c = s[idx]
+        return c == '"' || c == '{' || c == '[' || c == '}' || c == ']' ||
+            c in '0'..'9' || c == '-' || c == 't' || c == 'f' || c == 'n'
     }
 
     /**

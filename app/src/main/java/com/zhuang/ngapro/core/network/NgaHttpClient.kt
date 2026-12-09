@@ -18,7 +18,7 @@ class NgaHttpClient(
 ) {
     companion object {
         const val NGA_USER_AGENT = "Nga_Official/80023"
-        val GBK: Charset = Charset.forName("GBK")
+        val GBK: Charset = Charset.forName("GB18030")
     }
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -29,6 +29,25 @@ class NgaHttpClient(
         .build()
 
     fun baseDomain(): String = domainProvider().trimEnd('/')
+
+    suspend fun getUtf8(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", NGA_USER_AGENT)
+            val cookie = cookieProvider()
+            if (cookie.isNotBlank()) {
+                builder.header("Cookie", cookie)
+            }
+            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+            okHttpClient.newCall(builder.build()).execute().use { response ->
+                val bytes = response.body?.bytes() ?: ByteArray(0)
+                if (!response.isSuccessful && bytes.isEmpty()) {
+                    throw IOException("HTTP ${response.code}: ${response.message}")
+                }
+                String(bytes, Charsets.UTF_8)
+            }
+        }
 
     suspend fun getGbk(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
         withContext(Dispatchers.IO) {

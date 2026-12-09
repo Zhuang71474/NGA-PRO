@@ -39,4 +39,12 @@ class NgaJsonCleanerTest {
         val parsed = NgaJsonCleaner.parseAvatarUrl(raw)
         assertEquals("https://img.nga.178.com/avatars/2024/a.png", parsed)
     }
+
+    @Test
+    fun repairsRogueQuotesTabsAndInvalidEscapes() {
+        val dirty = "{\"data\":{0:\"ok\",\"content\":\"让更多nt来恶心你\"[s:ac:呆]\t还有\\'金蝉\\s\",},}"
+        val cleaned = NgaJsonCleaner.cleanRawJson(dirty)
+        val parsed = kotlinx.serialization.json.Json { isLenient = true }.parseToJsonElement(cleaned)
+        assertTrue(parsed.toString().contains("[s:ac:呆]"))
+    }
 }
