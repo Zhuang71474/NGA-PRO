@@ -261,12 +261,13 @@ class ForumActivity : AppCompatActivity() {
             layoutParams = CoordinatorLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
                 behavior = AppBarLayout.ScrollingViewBehavior()
             }
-            offscreenPageLimit = 3
+            offscreenPageLimit = 1
             adapter = object : FragmentStateAdapter(this@ForumActivity) {
                 override fun getItemCount(): Int = 4
                 override fun createFragment(position: Int): Fragment = ForumPageFragment.newInstance(position)
             }
         }
+        NativeThemeHelper.reduceViewPager2Sensitivity(viewPager)
 
         val tabNames = listOf("新回复 ↕", "置顶", "热帖", "精华")
         TabLayoutMediator(tabLayout, viewPager) { tab, pos ->
@@ -330,6 +331,8 @@ class ForumActivity : AppCompatActivity() {
         coordinator.addView(viewPager)
         coordinator.addView(fabRow)
         setContentView(coordinator)
+        NativeThemeHelper.applyStatusBarTopPadding(appBar)
+        NativeThemeHelper.applyNavigationBarBottomMargin(fabRow)
 
         val uniqueKey = "${fid}_${stid}"
         lifecycleScope.launch {
@@ -424,6 +427,7 @@ class ForumPageFragment : Fragment() {
     private var subTabIndex = 0
     private var currentPage = 1
     private var isLoadingMore = false
+    private var hasLoadedOnce = false
     private lateinit var swipe: SwipeRefreshLayout
     private lateinit var recycler: RecyclerView
     private lateinit var emptyTv: TextView
@@ -492,8 +496,15 @@ class ForumPageFragment : Fragment() {
             }
         }
 
-        fetch(1, reset = true)
         return box
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!hasLoadedOnce) {
+            hasLoadedOnce = true
+            fetch(1, reset = true)
+        }
     }
 
     fun reload(scrollToTop: Boolean) {

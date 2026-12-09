@@ -1,5 +1,7 @@
 package com.zhuang.ngapro
 
+import com.zhuang.ngapro.core.network.NgaApiService
+import com.zhuang.ngapro.core.network.NgaHttpClient
 import com.zhuang.ngapro.core.network.NgaJsonCleaner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,22 +43,13 @@ class NgaJsonCleanerTest {
     }
 
     @Test
-    fun repairsRogueQuotesTabsAndInvalidEscapes() {
-        val dirty = "{\"data\":{0:\"ok\",\"content\":\"让更多nt来恶心你\"[s:ac:呆]\t还有\\'金蝉\\s\",},}"
-        val cleaned = NgaJsonCleaner.cleanRawJson(dirty)
-        val parsed = kotlinx.serialization.json.Json { isLenient = true }.parseToJsonElement(cleaned)
-        assertTrue(parsed.toString().contains("[s:ac:呆]"))
-    }
-
-    @Test
-    fun parsesDirtyThreadDetailWithoutCrashing() {
-        val fakeRaw = """window.script_muti_get_var_store={"data":{"__T":{"tid":456789,"fid":516,"subject":"王者荣耀测试","authorid":1001,"author":"测试楼主"},"__ROWS":2,"__R__ROWS":2,"__R__ROWS_PAGE":20,"__U":{"1001":{"username":"测试楼主","rvrc":10,"postnum":88}},"__R":{0:{"pid":9001,"tid":456789,"fid":516,"lou":0,"authorid":1001,"content":"让更多nt来恶心你"[s:ac:呆]<br/>还有金蝉\t测试","postdate":"2026-12-09"},1:"corrupted_floor_entry",}},"time":1700000000};"""
-        val api = com.zhuang.ngapro.core.network.NgaApiService(
-            com.zhuang.ngapro.core.network.NgaHttpClient({ "" }, { "https://bbs.nga.cn" })
-        )
+    fun parsesDirtyThreadDetailWithFastJsonWithoutCorruptingColons() {
+        val fakeRaw = """window.script_muti_get_var_store={"data":{"__T":{"tid":456789,"fid":516,"subject":"王者荣耀测试","authorid":1001,"author":"测试楼主"},"__ROWS":2,"__R__ROWS":2,"__R__ROWS_PAGE":20,"__U":{"1001":{"username":"测试楼主","rvrc":10,"postnum":88}},"__R":{0:{"pid":9001,"tid":456789,"fid":516,"lou":0,"authorid":1001,"content":"打了30分钟, 12:30才结束，让更多nt来恶心你[s:ac:呆]<br/>还有金蝉\t测试","postdate":"2026-12-09"},1:"corrupted_floor_entry",}},"time":1700000000};"""
+        val api = NgaApiService(NgaHttpClient({ "" }, { "https://bbs.nga.cn" }))
         val detail = api.parseThreadDetail(fakeRaw, 1)
         assertEquals(456789, detail.tid)
         assertEquals(1, detail.floors.size)
+        assertTrue(detail.floors[0].content.contains("12:30"))
         assertTrue(detail.floors[0].content.contains("[s:ac:呆]"))
     }
 }

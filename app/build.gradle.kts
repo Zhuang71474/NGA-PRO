@@ -15,8 +15,8 @@ android {
         applicationId = "com.zhuang.ngapro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 200
-        versionName = "2.0.0"
+        versionCode = 201
+        versionName = "2.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -109,9 +109,9 @@ dependencies {
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.github.bumptech.glide:glide:4.16.0")
 
-    // Networking & Ultra-Lenient JSON Parsing
+    // Networking & Battle-Tested NGA JSON Parsing (exact parser from upstream AndroidNGA)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.alibaba:fastjson:1.1.72.android")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

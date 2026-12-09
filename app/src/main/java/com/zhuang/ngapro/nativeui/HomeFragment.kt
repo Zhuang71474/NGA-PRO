@@ -99,12 +99,14 @@ class HomeFragment : Fragment() {
 
         viewPager = ViewPager2(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            offscreenPageLimit = 3
+            offscreenPageLimit = 1
             adapter = object : FragmentStateAdapter(this@HomeFragment) {
                 override fun getItemCount(): Int = tabTitles.size
                 override fun createFragment(position: Int): Fragment = HomeFeedPageFragment.newInstance(position)
             }
         }
+        NativeThemeHelper.reduceViewPager2Sensitivity(viewPager)
+        NativeThemeHelper.applyStatusBarTopPadding(topBar)
 
         TabLayoutMediator(tabLayout, viewPager) { tab, pos ->
             tab.text = tabTitles[pos]
@@ -149,6 +151,7 @@ class HomeFragment : Fragment() {
 class HomeFeedPageFragment : Fragment() {
 
     private var tabIndex: Int = 1
+    private var hasLoadedOnce = false
     private lateinit var swipe: SwipeRefreshLayout
     private lateinit var recycler: RecyclerView
     private lateinit var emptyTv: TextView
@@ -214,8 +217,15 @@ class HomeFeedPageFragment : Fragment() {
             }
         }
 
-        load(pull = false)
         return box
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!hasLoadedOnce) {
+            hasLoadedOnce = true
+            load(pull = false)
+        }
     }
 
     private fun load(pull: Boolean) {

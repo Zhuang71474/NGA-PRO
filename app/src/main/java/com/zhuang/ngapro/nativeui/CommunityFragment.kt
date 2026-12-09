@@ -186,6 +186,7 @@ class CommunityFragment : Fragment() {
         bodyRow.addView(gridRecycler)
         rootLayout.addView(topBar)
         rootLayout.addView(bodyRow)
+        NativeThemeHelper.applyStatusBarTopPadding(topBar)
 
         viewLifecycleOwner.lifecycleScope.launch {
             repo.ensureDefaultFavoriteBoards()
@@ -420,6 +421,7 @@ class CommunityFragment : Fragment() {
                     gravity = Gravity.CENTER_HORIZONTAL
                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     setPadding(NativeThemeHelper.dp(ctx, 4f), NativeThemeHelper.dp(ctx, 6f), NativeThemeHelper.dp(ctx, 4f), NativeThemeHelper.dp(ctx, 8f))
+                    NativeThemeHelper.applyRipple(this)
                 }
                 val sz = NativeThemeHelper.dp(ctx, 52f)
                 val iconBox = FrameLayout(ctx).apply {

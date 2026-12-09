@@ -170,12 +170,14 @@ class ProfileFragment : Fragment() {
         }
         val pager = ViewPager2(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            offscreenPageLimit = 3
+            offscreenPageLimit = 1
             adapter = object : FragmentStateAdapter(this@ProfileFragment) {
                 override fun getItemCount(): Int = tabs.size
                 override fun createFragment(position: Int): Fragment = ProfileTabListFragment.newInstance(position)
             }
         }
+        NativeThemeHelper.reduceViewPager2Sensitivity(pager)
+        NativeThemeHelper.applyStatusBarTopPadding(header)
         TabLayoutMediator(tabLayout, pager) { tab, pos -> tab.text = tabs[pos] }.attach()
 
         root.addView(header)

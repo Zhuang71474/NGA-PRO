@@ -324,6 +324,8 @@ class ThreadDetailActivity : AppCompatActivity() {
         root.addView(bottomControlsRow)
 
         setContentView(root)
+        NativeThemeHelper.applyStatusBarTopPadding(topBar)
+        NativeThemeHelper.applyNavigationBarBottomMargin(bottomControlsRow)
 
         lifecycleScope.launch {
             repo.settingsFlow.collect { s ->
@@ -401,7 +403,11 @@ class ThreadDetailActivity : AppCompatActivity() {
             highestLoadedPage = page
         }
         val title = r.subject.ifBlank { subjectHint }
-        adapter.submit(title, r.authorId, loadedFloors)
+        if (append) {
+            adapter.appendFloors(loadedFloors)
+        } else {
+            adapter.submit(title, r.authorId, loadedFloors)
+        }
         pageLabelTv.text = "$currentPage/${r.totalPages.coerceAtLeast(1)}"
         if (scrollToTop) recycler.scrollToPosition(0)
     }
@@ -522,8 +528,19 @@ class ThreadDetailActivity : AppCompatActivity() {
         fun submit(title: String, opId: Int, list: List<FloorItem>) {
             threadTitle = title
             opAuthorId = opId
-            floors = list
+            floors = list.toList()
             notifyDataSetChanged()
+        }
+
+        fun appendFloors(mergedList: List<FloorItem>) {
+            val oldSize = floors.size
+            floors = mergedList.toList()
+            val added = floors.size - oldSize
+            if (added > 0 && oldSize > 0) {
+                notifyItemRangeInserted(oldSize + 1, added)
+            } else {
+                notifyDataSetChanged()
+            }
         }
 
         fun updateConfig(p: NativePalette, fontSp: Int, showImg: Boolean, dom: String) {
@@ -649,6 +666,7 @@ class ThreadDetailActivity : AppCompatActivity() {
                 text = label
                 textSize = 13f
                 setPadding(NativeThemeHelper.dp(ctx, 10f), NativeThemeHelper.dp(ctx, 6f), NativeThemeHelper.dp(ctx, 10f), NativeThemeHelper.dp(ctx, 6f))
+                NativeThemeHelper.applyRipple(this, borderless = true)
             }
             val likeBtn = actionBtn("👍")
             val dislikeBtn = actionBtn("👎")

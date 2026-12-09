@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsetsController
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -152,10 +153,66 @@ object NativeThemeHelper {
 
     fun applyStatusBarTopPadding(view: View) {
         val baseTop = view.paddingTop
+        val baseHeight = view.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
         ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
             val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
             v.setPadding(v.paddingLeft, baseTop + top, v.paddingRight, v.paddingBottom)
+            if (baseHeight > 0) {
+                v.layoutParams = v.layoutParams?.apply { height = baseHeight + top }
+            }
             insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
+
+    fun applyNavigationBarBottomPadding(view: View) {
+        val baseBottom = view.paddingBottom
+        val baseHeight = view.layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, baseBottom + bottom)
+            if (baseHeight > 0) {
+                v.layoutParams = v.layoutParams?.apply { height = baseHeight + bottom }
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
+
+    fun applyNavigationBarBottomMargin(view: View) {
+        val lp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val baseBottom = lp.bottomMargin
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            (v.layoutParams as? ViewGroup.MarginLayoutParams)?.let { mlp ->
+                mlp.bottomMargin = baseBottom + bottom
+                v.layoutParams = mlp
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
+    }
+
+    /**
+     * Prevents ViewPager2 from hijacking vertical scrolling on slight diagonal thumb movement.
+     */
+    fun reduceViewPager2Sensitivity(pager: androidx.viewpager2.widget.ViewPager2, factor: Float = 2.4f) {
+        runCatching {
+            val rvField = androidx.viewpager2.widget.ViewPager2::class.java.getDeclaredField("mRecyclerView")
+            rvField.isAccessible = true
+            val rv = rvField.get(pager) as androidx.recyclerview.widget.RecyclerView
+            val slopField = androidx.recyclerview.widget.RecyclerView::class.java.getDeclaredField("mTouchSlop")
+            slopField.isAccessible = true
+            val currentSlop = slopField.get(rv) as Int
+            slopField.set(rv, (currentSlop * factor).toInt())
+        }
+    }
+
+    fun applyRipple(view: View, borderless: Boolean = false) {
+        val outValue = TypedValue()
+        val attr = if (borderless) android.R.attr.selectableItemBackgroundBorderless else android.R.attr.selectableItemBackground
+        if (view.context.theme.resolveAttribute(attr, outValue, true)) {
+            view.foreground = androidx.core.content.ContextCompat.getDrawable(view.context, outValue.resourceId)
         }
     }
 }

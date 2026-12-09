@@ -19,54 +19,82 @@ class NgaHttpClient(
     companion object {
         const val NGA_USER_AGENT = "Nga_Official/80023"
         val GBK: Charset = Charset.forName("GB18030")
+        private val GUEST_JS_REGEX = Regex("guestJs=([^;\\s\"']+)")
     }
+
+    @Volatile
+    private var guestJsCookie: String = ""
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     fun baseDomain(): String = domainProvider().trimEnd('/')
 
-    suspend fun getUtf8(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
-        withContext(Dispatchers.IO) {
-            val builder = Request.Builder()
-                .url(url)
-                .header("User-Agent", NGA_USER_AGENT)
-            val cookie = cookieProvider()
-            if (cookie.isNotBlank()) {
-                builder.header("Cookie", cookie)
-            }
-            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
-            okHttpClient.newCall(builder.build()).execute().use { response ->
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                if (!response.isSuccessful && bytes.isEmpty()) {
-                    throw IOException("HTTP ${response.code}: ${response.message}")
-                }
-                String(bytes, Charsets.UTF_8)
-            }
+    private fun buildCookieHeader(): String {
+        val userCookie = cookieProvider().trim()
+        val guest = guestJsCookie.trim()
+        return when {
+            userCookie.isNotBlank() && guest.isNotBlank() -> "$userCookie; guestJs=$guest"
+            userCookie.isNotBlank() -> userCookie
+            guest.isNotBlank() -> "guestJs=$guest"
+            else -> ""
         }
+    }
+
+    private fun executeGetRaw(url: String, charset: Charset, extraHeaders: Map<String, String>): Pair<Int, String> {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", NGA_USER_AGENT)
+            .header("Accept-Charset", "GBK,utf-8;q=0.7,*;q=0.3")
+            .header("Connection", "close")
+        val cookie = buildCookieHeader()
+        if (cookie.isNotBlank()) {
+            builder.header("Cookie", cookie)
+        }
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        okHttpClient.newCall(builder.build()).execute().use { response ->
+            response.headers("Set-Cookie").forEach { sc ->
+                GUEST_JS_REGEX.find(sc)?.groupValues?.get(1)?.let { guestJsCookie = it }
+            }
+            val bytes = response.body?.bytes() ?: ByteArray(0)
+            val text = String(bytes, charset)
+            // Capture inline JS guestJs cookie if NGA returns an anti-spider guest challenge
+            if (text.contains("guestJs=")) {
+                GUEST_JS_REGEX.find(text)?.groupValues?.get(1)?.let { guestJsCookie = it }
+            }
+            return response.code to text
+        }
+    }
 
     suspend fun getGbk(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
         withContext(Dispatchers.IO) {
-            val builder = Request.Builder()
-                .url(url)
-                .header("User-Agent", NGA_USER_AGENT)
-                .header("Accept-Charset", "GBK,utf-8;q=0.7,*;q=0.3")
-            val cookie = cookieProvider()
-            if (cookie.isNotBlank()) {
-                builder.header("Cookie", cookie)
+            val (code, text) = executeGetRaw(url, GBK, extraHeaders)
+            if ((code == 403 || text.contains("guestJs=")) && guestJsCookie.isNotBlank()) {
+                val (_, retryText) = executeGetRaw(url, GBK, extraHeaders)
+                return@withContext retryText
             }
-            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
-            okHttpClient.newCall(builder.build()).execute().use { response ->
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                if (!response.isSuccessful && bytes.isEmpty()) {
-                    throw IOException("HTTP ${response.code}: ${response.message}")
-                }
-                String(bytes, GBK)
+            if (code >= 400 && text.isBlank()) {
+                throw IOException("HTTP $code")
             }
+            text
+        }
+
+    suspend fun getUtf8(url: String, extraHeaders: Map<String, String> = emptyMap()): String =
+        withContext(Dispatchers.IO) {
+            val (code, text) = executeGetRaw(url, Charsets.UTF_8, extraHeaders)
+            if ((code == 403 || text.contains("guestJs=")) && guestJsCookie.isNotBlank()) {
+                val (_, retryText) = executeGetRaw(url, Charsets.UTF_8, extraHeaders)
+                return@withContext retryText
+            }
+            if (code >= 400 && text.isBlank()) {
+                throw IOException("HTTP $code")
+            }
+            text
         }
 
     suspend fun postFormGbk(
@@ -80,7 +108,7 @@ class NgaHttpClient(
             .url(url)
             .post(body)
             .header("User-Agent", NGA_USER_AGENT)
-        val cookie = cookieProvider()
+        val cookie = buildCookieHeader()
         if (cookie.isNotBlank()) {
             builder.header("Cookie", cookie)
         }
@@ -113,7 +141,7 @@ class NgaHttpClient(
             .url(url)
             .post(multipartBody)
             .header("User-Agent", NGA_USER_AGENT)
-        val cookie = cookieProvider()
+        val cookie = buildCookieHeader()
         if (cookie.isNotBlank()) {
             builder.header("Cookie", cookie)
         }

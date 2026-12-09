@@ -99,6 +99,7 @@ class MessagesFragment : Fragment() {
         contentBox.addView(emptyTv)
         rootCol.addView(topBar)
         rootCol.addView(contentBox)
+        NativeThemeHelper.applyStatusBarTopPadding(topBar)
 
         viewLifecycleOwner.lifecycleScope.launch {
             repo.settingsFlow.collect { s ->

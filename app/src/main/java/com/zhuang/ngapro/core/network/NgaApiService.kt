@@ -1,11 +1,8 @@
 package com.zhuang.ngapro.core.network
 
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.google.gson.JsonPrimitive
-import com.google.gson.stream.JsonReader
+import com.alibaba.fastjson.JSON
+import com.alibaba.fastjson.JSONArray
+import com.alibaba.fastjson.JSONObject
 import com.zhuang.ngapro.core.data.model.AttachmentItem
 import com.zhuang.ngapro.core.data.model.CommentItem
 import com.zhuang.ngapro.core.data.model.FloorItem
@@ -19,7 +16,6 @@ import com.zhuang.ngapro.core.data.model.UserProfile
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.StringReader
 import java.net.URLEncoder
 
 class NgaApiService(private val http: NgaHttpClient) {
@@ -31,16 +27,14 @@ class NgaApiService(private val http: NgaHttpClient) {
     }
 
     /**
-     * Ultra-forgiving NGA JSON parser: stateful sanitizer + Gson lenient JsonReader.
+     * Exact upstream AndroidNGA FastJson parser — tolerates unquoted keys, single quotes,
+     * raw control chars, trailing commas, and NGA PHP quirks natively.
      */
-    private fun parseLenientObject(raw: String): JsonObject {
+    private fun parseObject(raw: String): JSONObject {
         val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val reader = JsonReader(StringReader(cleaned)).apply { isLenient = true }
-        val elem = JsonParser.parseReader(reader)
-        if (!elem.isJsonObject) {
-            throw IllegalStateException("NGA 返回数据格式异常，请稍后重试或切换域名")
-        }
-        return elem.asJsonObject
+        if (cleaned.isBlank()) throw IllegalStateException("服务器返回空内容，请重试")
+        return JSON.parseObject(cleaned)
+            ?: throw IllegalStateException("数据解析为空，请稍后重试或切换域名")
     }
 
     suspend fun fetchTopicList(
@@ -73,12 +67,13 @@ class NgaApiService(private val http: NgaHttpClient) {
             sb.append("&order_by=postdatedesc")
         }
 
-        val raw = http.getGbk(sb.toString())
-        parseTopicList(raw, page)
+        val url = sb.toString()
+        val first = runCatching { parseTopicList(http.getGbk(url), page) }
+        if (first.isSuccess) first.getOrThrow() else parseTopicList(http.getGbk(url), page)
     }
 
     fun parseTopicList(raw: String, page: Int): TopicListResult {
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
 
         val forumObj = data.obj("__F")
@@ -87,11 +82,10 @@ class NgaApiService(private val http: NgaHttpClient) {
         val totalRows = data.int("__ROWS")
         val serverTime = root.long("time")
 
-        // Parse sub-boards safely
         val subBoards = mutableListOf<SubBoardInfo>()
-        forumObj?.obj("sub_forums")?.entrySet()?.forEach { (key, value) ->
+        forumObj?.obj("sub_forums")?.forEach { (key, value) ->
             runCatching {
-                val map = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val map = value as? JSONObject ?: return@forEach
                 val idVal = map.int("0")
                 val name = map.str("1")
                 val desc = map.str("2")
@@ -108,11 +102,10 @@ class NgaApiService(private val http: NgaHttpClient) {
             }
         }
 
-        // Parse topics with per-item fault isolation
         val topics = mutableListOf<TopicItem>()
         val tObj = data.obj("__T")
         if (tObj != null) {
-            val sortedKeys = tObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
+            val sortedKeys = tObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
             for (idx in sortedKeys) {
                 runCatching {
                     val itemObj = tObj.obj(idx.toString()) ?: return@runCatching
@@ -173,38 +166,31 @@ class NgaApiService(private val http: NgaHttpClient) {
         pid: Int = 0
     ): Result<ThreadDetailResult> = runCatching {
         val params = buildString {
-            append("page=$page&noprefix&v2")
+            append("page=$page&__output=8&noprefix&v2")
             if (tid != 0) append("&tid=$tid")
             if (pid != 0) append("&pid=$pid")
             if (authorId != 0) append("&authorid=$authorId")
         }
-        val url8 = "${http.baseDomain()}/read.php?$params&__output=8"
-        val firstTry = runCatching {
-            val raw = http.getGbk(url8)
-            parseThreadDetail(raw, page)
-        }
-        if (firstTry.isSuccess) {
-            firstTry.getOrThrow()
-        } else {
-            // Layer 2 fallback: UTF-8 standard JSON (__output=11)
-            val url11 = "${http.baseDomain()}/read.php?$params&__output=11"
-            val secondTry = runCatching {
-                val rawUtf8 = http.getUtf8(url11)
-                parseThreadDetail(rawUtf8, page)
-            }
-            if (secondTry.isSuccess) {
-                secondTry.getOrThrow()
-            } else {
-                // Layer 3 fallback: lite=js endpoint
-                val urlLite = "${http.baseDomain()}/read.php?$params&lite=js"
-                val rawLite = http.getGbk(urlLite)
-                parseThreadDetail(rawLite, page)
-            }
-        }
+        val url8 = "${http.baseDomain()}/read.php?$params"
+
+        // Attempt 1: exact upstream read.php?__output=8&noprefix&v2 (GB18030)
+        val firstTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
+        if (firstTry.isSuccess) return@runCatching firstTry.getOrThrow()
+
+        // Attempt 2: retry same __output=8 (recovers from transient NGA stream cutoff / guestJs)
+        val secondTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
+        if (secondTry.isSuccess) return@runCatching secondTry.getOrThrow()
+
+        // Attempt 3: fallback to __output=11 (UTF-8 standard JSON)
+        val url11 = "${http.baseDomain()}/read.php?page=$page&__output=11&noprefix&v2" +
+            (if (tid != 0) "&tid=$tid" else "") +
+            (if (pid != 0) "&pid=$pid" else "") +
+            (if (authorId != 0) "&authorid=$authorId" else "")
+        parseThreadDetail(http.getUtf8(url11), page)
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
 
         val tObj = data.obj("__T")
@@ -226,7 +212,7 @@ class NgaApiService(private val http: NgaHttpClient) {
 
         val floors = mutableListOf<FloorItem>()
         if (rObj != null) {
-            val keys = rObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
+            val keys = rObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
             for (idx in keys) {
                 if (rowCount > 0 && floors.size >= rowCount) break
                 runCatching {
@@ -250,9 +236,9 @@ class NgaApiService(private val http: NgaHttpClient) {
     }
 
     private fun parseFloor(
-        row: JsonObject,
-        uObj: JsonObject?,
-        groupsObj: JsonObject?,
+        row: JSONObject,
+        uObj: JSONObject?,
+        groupsObj: JSONObject?,
         defaultTid: Int,
         defaultFid: Int
     ): FloorItem {
@@ -273,7 +259,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         val postCount = userInfo?.str("postnum").orEmpty()
         val signature = userInfo?.str("signature").orEmpty()
         val buffsObj = userInfo?.obj("buffs")
-        val isMuted = buffsObj?.keySet()?.any { it in MUTE_BUFF_IDS } == true
+        val isMuted = buffsObj?.keys?.any { it in MUTE_BUFF_IDS } == true
 
         val rawContent = row.str("content").ifBlank { row.str("subject") }
         val resolvedContent = NgaJsonCleaner.resolveDiceRolls(rawContent, authorId, tid, pid)
@@ -294,9 +280,9 @@ class NgaApiService(private val http: NgaHttpClient) {
         }
 
         val attachments = mutableListOf<AttachmentItem>()
-        row.obj("attachs")?.entrySet()?.forEach { (_, elem) ->
+        row.obj("attachs")?.values?.forEach { elem ->
             runCatching {
-                val a = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val a = elem as? JSONObject ?: return@forEach
                 val attachUrl = a.str("attachurl")
                 if (attachUrl.isNotBlank()) {
                     val full = if (attachUrl.startsWith("http")) attachUrl else "$ATTACH_IMAGE_HOST/$attachUrl"
@@ -319,7 +305,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         val comments = mutableListOf<CommentItem>()
         val commentObj = row.obj("comment")
         if (commentObj != null) {
-            val cKeys = commentObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
+            val cKeys = commentObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
             for (ck in cKeys) {
                 runCatching {
                     val cRow = commentObj.obj(ck.toString()) ?: return@runCatching
@@ -387,7 +373,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         if (pid != 0) sb.append("&pid=$pid")
         if (stid != 0) sb.append("&stid=$stid")
         val raw = http.postFormGbk(sb.toString(), "")
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val auth = root.obj("data")?.str("auth").orEmpty()
         if (auth.isBlank()) throw IllegalStateException("获取发帖授权码失败，请先登录 NGA 账号")
         auth
@@ -420,7 +406,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             .build()
 
         val raw = http.postMultipart(ATTACH_UPLOAD_URL, body)
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
         UploadAttachmentResult(
             attachments = data.str("attachments"),
@@ -511,7 +497,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             "value" to if (like) "1" else "-1"
         )
         val raw = http.postFormFieldsGbk("${http.baseDomain()}/nuke.php", fields)
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val msg = root.obj("data")?.str("0")
         if (!msg.isNullOrBlank()) msg else extractErrorMessage(root)
     }
@@ -519,7 +505,7 @@ class NgaApiService(private val http: NgaHttpClient) {
     suspend fun addFavorite(tid: Int): Result<String> = runCatching {
         val url = "${http.baseDomain()}/nuke.php?__lib=topic_favor&lite=js&noprefix&__act=topic_favor&action=add&tid=$tid"
         val raw = http.postFormGbk(url, "")
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         root.obj("data")?.str("0").takeIf { !it.isNullOrBlank() } ?: "已加入收藏"
     }
 
@@ -539,14 +525,14 @@ class NgaApiService(private val http: NgaHttpClient) {
     suspend fun fetchNotifications(): Result<List<NotificationItem>> = runCatching {
         val url = "${http.baseDomain()}/nuke.php?__lib=noti&__output=8&__act=get_all"
         val raw = http.getGbk(url)
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val container = root.obj("data")?.obj("0") ?: return@runCatching emptyList()
         val unread = container.int("unread") > 0
         val result = mutableListOf<NotificationItem>()
 
         container.arr("0")?.forEach { elem ->
             runCatching {
-                val o = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val o = elem as? JSONObject ?: return@forEach
                 result.add(
                     NotificationItem(
                         type = o.int("0"),
@@ -563,7 +549,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         }
         container.arr("1")?.forEach { elem ->
             runCatching {
-                val o = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val o = elem as? JSONObject ?: return@forEach
                 result.add(
                     NotificationItem(
                         type = o.int("0"),
@@ -592,7 +578,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             url,
             extraHeaders = mapOf("Referer" to "${http.baseDomain()}/nuke.php?func=ucp&lite=jsx&$query")
         )
-        val root = parseLenientObject(raw)
+        val root = parseObject(raw)
         val dataObj = root.obj("data")?.obj("0") ?: throw IllegalStateException(extractErrorMessage(root))
         UserProfile(
             uid = dataObj.str("uid").ifBlank { uid },
@@ -609,7 +595,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         )
     }
 
-    private fun extractErrorMessage(root: JsonObject): String {
+    private fun extractErrorMessage(root: JSONObject): String {
         val errMsg = root.obj("error")?.str("0")
         if (!errMsg.isNullOrBlank()) return NgaJsonCleaner.unescapeHtmlEntities(errMsg)
         val dataMsg = root.obj("data")?.obj("__MESSAGE")
@@ -620,30 +606,9 @@ class NgaApiService(private val http: NgaHttpClient) {
         return "加载失败，请检查网络连接或重新登录 NGA"
     }
 
-    private fun JsonObject.obj(key: String): JsonObject? {
-        val el: JsonElement = this.get(key) ?: return null
-        return if (el.isJsonObject) el.asJsonObject else null
-    }
-
-    private fun JsonObject.arr(key: String): JsonArray? {
-        val el: JsonElement = this.get(key) ?: return null
-        return if (el.isJsonArray) el.asJsonArray else null
-    }
-
-    private fun JsonObject.str(key: String): String {
-        val el: JsonElement = this.get(key) ?: return ""
-        return if (el.isJsonPrimitive) (el as JsonPrimitive).asString else ""
-    }
-
-    private fun JsonObject.int(key: String): Int {
-        val el: JsonElement = this.get(key) ?: return 0
-        if (!el.isJsonPrimitive) return 0
-        return runCatching { el.asInt }.getOrElse { el.asString.toIntOrNull() ?: 0 }
-    }
-
-    private fun JsonObject.long(key: String): Long {
-        val el: JsonElement = this.get(key) ?: return 0L
-        if (!el.isJsonPrimitive) return 0L
-        return runCatching { el.asLong }.getOrElse { el.asString.toLongOrNull() ?: 0L }
-    }
+    private fun JSONObject.obj(key: String): JSONObject? = runCatching { getJSONObject(key) }.getOrNull()
+    private fun JSONObject.arr(key: String): JSONArray? = runCatching { getJSONArray(key) }.getOrNull()
+    private fun JSONObject.str(key: String): String = getString(key) ?: ""
+    private fun JSONObject.int(key: String): Int = runCatching { getIntValue(key) }.getOrElse { str(key).toIntOrNull() ?: 0 }
+    private fun JSONObject.long(key: String): Long = runCatching { getLongValue(key) }.getOrElse { str(key).toLongOrNull() ?: 0L }
 }

@@ -85,6 +85,7 @@ class MainNativeActivity : AppCompatActivity() {
         root.addView(divider)
         root.addView(bottomBar)
         setContentView(root)
+        NativeThemeHelper.applyNavigationBarBottomPadding(bottomBar)
 
         viewPager.setCurrentItem(currentTab, false)
         refreshBottomBarStyle()

@@ -21,9 +21,9 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# Coil & Glide & Gson
+# Coil & Glide & FastJson
 -dontwarn coil.**
 -dontwarn com.bumptech.glide.**
 -keep public class * implements com.bumptech.glide.module.GlideModule
--keep class com.google.gson.** { *; }
--dontwarn com.google.gson.**
+-keep class com.alibaba.fastjson.** { *; }
+-dontwarn com.alibaba.fastjson.**
