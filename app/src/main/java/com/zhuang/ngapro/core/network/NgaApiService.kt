@@ -22,7 +22,7 @@ class NgaApiService(private val http: NgaHttpClient) {
 
     companion object {
         private const val ATTACH_UPLOAD_URL = "https://img8.nga.cn/attach.php?"
-        private const val ATTACH_IMAGE_HOST = "https://img.nga.178.com/attachments"
+        private const val ATTACH_IMAGE_HOST = "https://img.nga.cn/attachments"
         private val MUTE_BUFF_IDS = setOf("117", "105")
     }
 

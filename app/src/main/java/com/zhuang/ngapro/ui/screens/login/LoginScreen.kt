@@ -105,6 +105,8 @@ private val COOKIE_SYNC_ORIGINS = listOf(
     "https://bbs.nga.cn",
     "https://nga.178.com",
     "https://ngabbs.com",
+    "https://img.nga.cn",
+    "https://img4.nga.cn",
     "https://img.nga.178.com",
     "https://img8.nga.cn"
 )

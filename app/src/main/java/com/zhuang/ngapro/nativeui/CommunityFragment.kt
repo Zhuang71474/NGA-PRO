@@ -326,7 +326,7 @@ class CommunityFragment : Fragment() {
         var selectedIndex: Int = 0
         var palette: NativePalette = NativeThemeHelper.PARCHMENT
 
-        class VH(val row: LinearLayout, val bar: View, val tv: TextView) : RecyclerView.ViewHolder(row)
+        class VH(val row: LinearLayout, val bar: View, val pawIv: ImageView, val tv: TextView) : RecyclerView.ViewHolder(row)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val ctx = parent.context
@@ -342,15 +342,30 @@ class CommunityFragment : Fragment() {
             val bar = View(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 3.5f), NativeThemeHelper.dp(ctx, 26f))
             }
-            val tv = TextView(ctx).apply {
-                gravity = Gravity.CENTER
-                textSize = 13f
+            val contentCol = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 setPadding(NativeThemeHelper.dp(ctx, 4f), 0, NativeThemeHelper.dp(ctx, 4f), 0)
             }
+            val pawIv = ImageView(ctx).apply {
+                val sz = NativeThemeHelper.dp(ctx, 24f)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                    bottomMargin = NativeThemeHelper.dp(ctx, 4f)
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                visibility = View.GONE
+            }
+            val tv = TextView(ctx).apply {
+                gravity = Gravity.CENTER
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            contentCol.addView(pawIv)
+            contentCol.addView(tv)
             row.addView(bar)
-            row.addView(tv)
-            return VH(row, bar, tv)
+            row.addView(contentCol)
+            return VH(row, bar, pawIv, tv)
         }
 
         override fun getItemCount(): Int = labels.size
@@ -359,6 +374,12 @@ class CommunityFragment : Fragment() {
             val active = position == selectedIndex
             holder.row.setBackgroundColor(if (active) palette.cardBg else Color.TRANSPARENT)
             holder.bar.setBackgroundColor(if (active) palette.accentGold else Color.TRANSPARENT)
+            if (position == 0) {
+                holder.pawIv.visibility = View.VISIBLE
+                BoardIconLoader.loadDefaultPaw(holder.pawIv)
+            } else {
+                holder.pawIv.visibility = View.GONE
+            }
             holder.tv.text = labels[position]
             holder.tv.setTextColor(if (active) palette.textPrimary else palette.textSecondary)
             holder.tv.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
@@ -390,7 +411,7 @@ class CommunityFragment : Fragment() {
         override fun getItemCount(): Int = items.size
 
         class HeaderVH(val row: LinearLayout, val titleTv: TextView, val secTv: TextView, val actTv: TextView) : RecyclerView.ViewHolder(row)
-        class BoardVH(val col: LinearLayout, val iconBox: FrameLayout, val iconIv: ImageView, val fallbackTv: TextView, val delBtn: TextView, val nameTv: TextView) : RecyclerView.ViewHolder(col)
+        class BoardVH(val col: LinearLayout, val iconBox: FrameLayout, val iconIv: ImageView, val delBtn: TextView, val nameTv: TextView) : RecyclerView.ViewHolder(col)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val ctx = parent.context
@@ -423,20 +444,14 @@ class CommunityFragment : Fragment() {
                     setPadding(NativeThemeHelper.dp(ctx, 4f), NativeThemeHelper.dp(ctx, 6f), NativeThemeHelper.dp(ctx, 4f), NativeThemeHelper.dp(ctx, 8f))
                     NativeThemeHelper.applyRipple(this)
                 }
-                val sz = NativeThemeHelper.dp(ctx, 52f)
+                val sz = NativeThemeHelper.dp(ctx, 54f)
                 val iconBox = FrameLayout(ctx).apply {
                     layoutParams = LinearLayout.LayoutParams(sz, sz)
                 }
-                val fallbackTv = TextView(ctx).apply {
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    gravity = Gravity.CENTER
-                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                }
                 val iconIv = ImageView(ctx).apply {
-                    val pad = NativeThemeHelper.dp(ctx, 3f)
+                    val pad = NativeThemeHelper.dp(ctx, 4f)
                     setPadding(pad, pad, pad, pad)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    scaleType = ImageView.ScaleType.FIT_CENTER
                     layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
                 val delBtn = TextView(ctx).apply {
@@ -448,7 +463,6 @@ class CommunityFragment : Fragment() {
                     layoutParams = FrameLayout.LayoutParams(dSz, dSz, Gravity.TOP or Gravity.END)
                     visibility = View.GONE
                 }
-                iconBox.addView(fallbackTv)
                 iconBox.addView(iconIv)
                 iconBox.addView(delBtn)
 
@@ -461,7 +475,7 @@ class CommunityFragment : Fragment() {
                 }
                 col.addView(iconBox)
                 col.addView(nameTv)
-                return BoardVH(col, iconBox, iconIv, fallbackTv, delBtn, nameTv)
+                return BoardVH(col, iconBox, iconIv, delBtn, nameTv)
             }
         }
 
@@ -492,15 +506,11 @@ class CommunityFragment : Fragment() {
 
                 is GridEntry.Board -> {
                     val b = holder as BoardVH
-                    b.iconBox.background = NativeThemeHelper.roundedBg(palette.railBg, 12f, ctx)
-                    b.fallbackTv.text = entry.info.name.take(2)
-                    b.fallbackTv.setTextColor(palette.authorGold)
+                    val tileBg = if (palette.isDark) palette.railBg else Color.parseColor("#F3ECD6")
+                    b.iconBox.background = NativeThemeHelper.roundedBg(tileBg, 12f, ctx)
                     b.nameTv.text = entry.info.name
                     b.nameTv.setTextColor(palette.textPrimary)
-                    Glide.with(b.iconIv)
-                        .load(entry.info.iconUrl)
-                        .transform(CenterCrop(), RoundedCorners(NativeThemeHelper.dp(ctx, 10f)))
-                        .into(b.iconIv)
+                    BoardIconLoader.load(b.iconIv, entry.info, cornerRadiusDp = 10f)
 
                     b.delBtn.visibility = if (entry.editable) View.VISIBLE else View.GONE
                     if (entry.editable) {

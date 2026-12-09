@@ -38,9 +38,9 @@ data class BoardInfo(
 ) {
     val iconUrl: String
         get() = if (stid != 0) {
-            "https://img4.nga.178.com/proxy/cache_attach/ficon/${stid}v.png"
+            "https://img4.nga.cn/proxy/cache_attach/ficon/${stid}v.png"
         } else {
-            "https://img4.nga.178.com/ngabbs/nga_classic/f/app/${iconId}.png"
+            "https://img4.nga.cn/ngabbs/nga_classic/f/app/${iconId}.png"
         }
 
     val uniqueKey: String get() = "${fid}_${stid}"

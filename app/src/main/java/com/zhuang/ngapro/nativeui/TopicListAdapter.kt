@@ -148,10 +148,7 @@ class TopicListAdapter(
             holder.boardName.setTextColor(p.textSecondary)
             holder.timeTop.text = timeStr
             holder.timeTop.setTextColor(p.textSecondary)
-            Glide.with(holder.boardIcon)
-                .load("https://img4.nga.178.com/ngabbs/nga_classic/f/app/${item.fid}.png")
-                .transform(CircleCrop())
-                .into(holder.boardIcon)
+            BoardIconLoader.load(holder.boardIcon, fid = item.fid, circle = true)
             holder.boardRow.setOnClickListener {
                 onBoardClick?.invoke(item) ?: onClick(item)
             }

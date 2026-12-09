@@ -23,7 +23,7 @@ class UbbParserTest {
         assertTrue(blocks.any { it is UbbBlock.Collapse && it.title == "剧透警告" })
 
         val img = blocks.filterIsInstance<UbbBlock.Image>().firstOrNull()
-        assertEquals("https://img.nga.178.com/attachments/mon_202601/01/test.png", img?.url)
+        assertEquals("https://img.nga.cn/attachments/mon_202601/01/test.png", img?.url)
 
         val para = blocks.filterIsInstance<UbbBlock.RichParagraph>().first()
         assertTrue(para.inlines.any { it is UbbInline.Emoticon && it.category == "ac" && it.name == "偷笑" })

@@ -37,6 +37,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import com.zhuang.ngapro.NgaProApp
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.BoardInfo
 import com.zhuang.ngapro.core.data.model.SubBoardInfo
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ class ForumActivity : AppCompatActivity() {
             val intent = Intent(context, ForumActivity::class.java).apply {
                 putExtra("fid", board.fid)
                 putExtra("stid", board.stid)
+                putExtra("iconId", board.iconId)
                 putExtra("name", board.name)
                 putExtra("searchKey", searchKey)
             }
@@ -77,6 +79,7 @@ class ForumActivity : AppCompatActivity() {
 
         fid = intent.getIntExtra("fid", -7)
         stid = intent.getIntExtra("stid", 0)
+        val iconId = intent.getIntExtra("iconId", fid)
         boardName = intent.getStringExtra("name").orEmpty().ifBlank { "版面 $fid" }
         searchKey = intent.getStringExtra("searchKey").orEmpty()
 
@@ -130,11 +133,8 @@ class ForumActivity : AppCompatActivity() {
             val pad = NativeThemeHelper.dp(this@ForumActivity, 2f)
             setPadding(pad, pad, pad, pad)
         }
-        val bInfo = BoardInfo(fid = fid, stid = stid, name = boardName)
-        Glide.with(iconIv)
-            .load(bInfo.iconUrl)
-            .transform(CenterCrop(), RoundedCorners(NativeThemeHelper.dp(this, 10f)))
-            .into(iconIv)
+        val bInfo = BoardInfo(fid = fid, stid = stid, name = boardName, iconId = iconId)
+        BoardIconLoader.load(iconIv, bInfo, cornerRadiusDp = 10f)
 
         boardTitleTv = TextView(this).apply {
             text = boardName
@@ -210,7 +210,7 @@ class ForumActivity : AppCompatActivity() {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         val backBtn = ImageButton(this).apply {
-            setImageResource(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+            setImageResource(R.drawable.ic_nga_back)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ForumActivity, 48f), ViewGroup.LayoutParams.MATCH_PARENT)
@@ -316,7 +316,7 @@ class ForumActivity : AppCompatActivity() {
         }
         val composeFab = FloatingActionButton(this).apply {
             size = FloatingActionButton.SIZE_NORMAL
-            setImageResource(android.R.drawable.ic_menu_edit)
+            setImageResource(R.drawable.ic_nga_edit)
             imageTintList = ColorStateList.valueOf(palette.fabIcon)
             backgroundTintList = ColorStateList.valueOf(palette.fabBg)
             setOnClickListener {

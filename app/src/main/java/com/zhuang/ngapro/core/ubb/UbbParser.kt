@@ -4,7 +4,7 @@ import com.zhuang.ngapro.core.network.NgaJsonCleaner
 
 object UbbParser {
 
-    private const val NGA_ATTACH_HOST = "https://img.nga.178.com/attachments"
+    private const val NGA_ATTACH_HOST = "https://img.nga.cn/attachments"
 
     private val BLOCK_PATTERN = Regex(
         "(\\[quote](.*?)\\[/quote])|" +

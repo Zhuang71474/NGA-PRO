@@ -24,6 +24,7 @@ import com.bumptech.glide.load.resource.bitmap.CircleCrop
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import com.zhuang.ngapro.NgaProApp
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.AppSettings
 import com.zhuang.ngapro.core.data.model.ThemeMode
 import com.zhuang.ngapro.core.data.model.TopicItem
@@ -105,6 +106,7 @@ class ProfileFragment : Fragment() {
             background = NativeThemeHelper.roundedBg(Color.parseColor("#2D2A24"), 32f, ctx, pal.accentGold, 2.5f)
             val pad = NativeThemeHelper.dp(ctx, 3f)
             setPadding(pad, pad, pad, pad)
+            setImageResource(R.drawable.ic_nga_default_avatar)
         }
         val nameCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -211,7 +213,14 @@ class ProfileFragment : Fragment() {
                         postsVal.text = profile.postCount
                         fameVal.text = profile.fame
                         if (profile.avatarUrl.isNotBlank()) {
-                            Glide.with(avatarIv).load(profile.avatarUrl).transform(CircleCrop()).into(avatarIv)
+                            Glide.with(avatarIv)
+                                .load(profile.avatarUrl)
+                                .placeholder(R.drawable.ic_nga_default_avatar)
+                                .error(R.drawable.ic_nga_default_avatar)
+                                .transform(CircleCrop())
+                                .into(avatarIv)
+                        } else {
+                            avatarIv.setImageResource(R.drawable.ic_nga_default_avatar)
                         }
                     }
                 } else {

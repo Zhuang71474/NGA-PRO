@@ -1,0 +1,44 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Soft warm-gray circular backdrop -->
+    <path
+        android:fillColor="#E3E1DA"
+        android:pathData="M24,0A24,24 0 1,1 24,48A24,24 0 1,1 24,0Z" />
+    <!-- Diver suit shoulders -->
+    <path
+        android:fillColor="#FFF8EA"
+        android:pathData="M9,41.5C11,34.5 16.5,31.5 24,31.5C31.5,31.5 37,34.5 39,41.5A24,24 0 0,1 9,41.5Z" />
+    <!-- Collar band -->
+    <path
+        android:fillColor="#8C5932"
+        android:pathData="M14.5,32.5C17.5,35 30.5,35 33.5,32.5L32,35.8C28.8,37.8 19.2,37.8 16,35.8Z" />
+    <!-- Retro helmet dome -->
+    <path
+        android:fillColor="#FFF7E4"
+        android:pathData="M12.5,24.5C12.5,16.8 17.4,11.5 24,11.5C30.6,11.5 35.5,16.8 35.5,24.5C35.5,30 31.2,33.8 24,33.8C16.8,33.8 12.5,30 12.5,24.5Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#D59A4B" />
+    <!-- Helmet top cap -->
+    <path
+        android:fillColor="#D59A4B"
+        android:pathData="M21,9.5H27A1.5,1.5 0 0,1 28.5,11V12.5H19.5V11A1.5,1.5 0 0,1 21,9.5Z" />
+    <!-- Side ear vents -->
+    <path
+        android:fillColor="#C58B43"
+        android:pathData="M10.5,21.5H12.8V26.5H10.5A1.5,1.5 0 0,1 9,25V23A1.5,1.5 0 0,1 10.5,21.5ZM35.2,21.5H37.5A1.5,1.5 0 0,1 39,23V25A1.5,1.5 0 0,1 37.5,26.5H35.2V21.5Z" />
+    <!-- Brass porthole rim -->
+    <path
+        android:fillColor="#FDF5E2"
+        android:pathData="M24,16A7,7 0 1,1 24,30A7,7 0 1,1 24,16Z"
+        android:strokeWidth="2.2"
+        android:strokeColor="#A46D3C" />
+    <!-- Porthole grille cross -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M20,19L28,27M28,19L20,27M24,16.5V29.5M17.5,23H30.5"
+        android:strokeWidth="1.1"
+        android:strokeColor="#B8834E" />
+</vector>

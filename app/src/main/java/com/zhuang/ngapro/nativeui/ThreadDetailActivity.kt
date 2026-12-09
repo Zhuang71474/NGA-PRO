@@ -1,6 +1,8 @@
 package com.zhuang.ngapro.nativeui
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -30,6 +32,7 @@ import com.bumptech.glide.load.resource.bitmap.CircleCrop
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.zhuang.ngapro.NgaProApp
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.AppSettings
 import com.zhuang.ngapro.core.data.model.FloorItem
 import com.zhuang.ngapro.core.data.model.ThreadDetailResult
@@ -102,7 +105,7 @@ class ThreadDetailActivity : AppCompatActivity() {
         }
 
         val backBtn = ImageButton(this).apply {
-            setImageResource(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
+            setImageResource(R.drawable.ic_nga_back)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ThreadDetailActivity, 44f), ViewGroup.LayoutParams.MATCH_PARENT)
@@ -110,16 +113,15 @@ class ThreadDetailActivity : AppCompatActivity() {
         }
         val titleTv = TextView(this).apply {
             text = "主题"
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#F0EFEA"))
+            textSize = 17.5f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         opPill = TextView(this).apply {
             text = "楼主"
             textSize = 12f
-            setTextColor(Color.parseColor("#E0D5C5"))
-            background = NativeThemeHelper.roundedBg(Color.parseColor("#423A32"), 6f, this@ThreadDetailActivity)
+            setTextColor(Color.parseColor("#E3D9CB"))
+            background = NativeThemeHelper.roundedBg(Color.parseColor("#463E37"), 5f, this@ThreadDetailActivity)
             setPadding(NativeThemeHelper.dp(this@ThreadDetailActivity, 11f), NativeThemeHelper.dp(this@ThreadDetailActivity, 5f), NativeThemeHelper.dp(this@ThreadDetailActivity, 11f), NativeThemeHelper.dp(this@ThreadDetailActivity, 5f))
             setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
@@ -143,10 +145,10 @@ class ThreadDetailActivity : AppCompatActivity() {
             }
         }
         val moreBtn = ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_more)
+            setImageResource(R.drawable.ic_nga_more_dots)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ThreadDetailActivity, 40f), ViewGroup.LayoutParams.MATCH_PARENT)
+            layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ThreadDetailActivity, 44f), ViewGroup.LayoutParams.MATCH_PARENT)
             setOnClickListener { anchor -> showMorePopup(anchor) }
         }
 
@@ -310,7 +312,7 @@ class ThreadDetailActivity : AppCompatActivity() {
 
         val replyFab = FloatingActionButton(this).apply {
             size = FloatingActionButton.SIZE_NORMAL
-            setImageResource(android.R.drawable.ic_menu_edit)
+            setImageResource(R.drawable.ic_nga_edit)
             imageTintList = ColorStateList.valueOf(palette.fabIcon)
             backgroundTintList = ColorStateList.valueOf(palette.fabBg)
             setOnClickListener {
@@ -563,16 +565,22 @@ class ThreadDetailActivity : AppCompatActivity() {
             val authorTv: TextView,
             val metaTv: TextView,
             val louTv: TextView,
+            val headerDiv: View,
             val bodyBox: LinearLayout,
             val attachBox: LinearLayout,
             val commentBox: LinearLayout,
             val timeTv: TextView,
+            val clientIv: ImageView,
             val div: View,
-            val likeBtn: TextView,
-            val dislikeBtn: TextView,
-            val replyBtn: TextView,
-            val moreBtn: TextView,
-            val gap: View
+            val likeWrap: LinearLayout,
+            val likeIv: ImageView,
+            val likeCountTv: TextView,
+            val dislikeWrap: LinearLayout,
+            val dislikeIv: ImageView,
+            val dislikeCountTv: TextView,
+            val replyBtn: ImageView,
+            val moreBtn: ImageView,
+            val outerDiv: View
         ) : RecyclerView.ViewHolder(wrapper)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -583,14 +591,14 @@ class ThreadDetailActivity : AppCompatActivity() {
                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 }
                 val titleTv = TextView(ctx).apply {
-                    textSize = 19f
+                    textSize = 18.5f
                     setTypeface(null, Typeface.BOLD)
-                    setLineSpacing(NativeThemeHelper.dp(ctx, 4f).toFloat(), 1.1f)
+                    setLineSpacing(NativeThemeHelper.dp(ctx, 4f).toFloat(), 1.12f)
                     val pH = NativeThemeHelper.dp(ctx, 16f)
                     val pV = NativeThemeHelper.dp(ctx, 14f)
                     setPadding(pH, pV, pH, pV)
                 }
-                val div = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1) }
+                val div = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 1f)) }
                 box.addView(titleTv)
                 box.addView(div)
                 return TitleVH(box, titleTv, div)
@@ -602,19 +610,19 @@ class ThreadDetailActivity : AppCompatActivity() {
             }
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                val pH = NativeThemeHelper.dp(ctx, 16f)
-                val pV = NativeThemeHelper.dp(ctx, 12f)
-                setPadding(pH, pV, pH, NativeThemeHelper.dp(ctx, 8f))
             }
 
-            // Header row
+            // Author header band (matches official Screenshot 1)
             val headerRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                val pH = NativeThemeHelper.dp(ctx, 16f)
+                setPadding(pH, NativeThemeHelper.dp(ctx, 12f), pH, NativeThemeHelper.dp(ctx, 10f))
             }
             val avSz = NativeThemeHelper.dp(ctx, 40f)
             val avatarIv = ImageView(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(avSz, avSz)
+                scaleType = ImageView.ScaleType.CENTER_CROP
             }
             val nameCol = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -622,24 +630,37 @@ class ThreadDetailActivity : AppCompatActivity() {
                     marginStart = NativeThemeHelper.dp(ctx, 10f)
                 }
             }
-            val authorTv = TextView(ctx).apply { textSize = 15f; setTypeface(null, Typeface.BOLD) }
-            val metaTv = TextView(ctx).apply { textSize = 12f }
+            val authorTv = TextView(ctx).apply {
+                textSize = 15f
+            }
+            val metaTv = TextView(ctx).apply {
+                textSize = 11.5f
+                setPadding(0, NativeThemeHelper.dp(ctx, 2f), 0, 0)
+            }
             nameCol.addView(authorTv)
             nameCol.addView(metaTv)
 
-            val louTv = TextView(ctx).apply { textSize = 12.5f }
+            val louTv = TextView(ctx).apply {
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+            }
             headerRow.addView(avatarIv)
             headerRow.addView(nameCol)
             headerRow.addView(louTv)
 
+            val headerDiv = View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            }
+
+            val bodyPadH = NativeThemeHelper.dp(ctx, 16f)
             val bodyBox = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, NativeThemeHelper.dp(ctx, 12f), 0, 0)
+                setPadding(bodyPadH, NativeThemeHelper.dp(ctx, 14f), bodyPadH, NativeThemeHelper.dp(ctx, 6f))
             }
             val attachBox = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
-                setPadding(0, NativeThemeHelper.dp(ctx, 8f), 0, 0)
+                setPadding(bodyPadH, NativeThemeHelper.dp(ctx, 6f), bodyPadH, 0)
             }
             val commentBox = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -647,85 +668,174 @@ class ThreadDetailActivity : AppCompatActivity() {
                 val pad = NativeThemeHelper.dp(ctx, 10f)
                 setPadding(pad, pad, pad, pad)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = NativeThemeHelper.dp(ctx, 10f)
+                    setMargins(bodyPadH, NativeThemeHelper.dp(ctx, 8f), bodyPadH, 0)
                 }
             }
-            val timeTv = TextView(ctx).apply {
-                textSize = 12f
-                gravity = Gravity.END
-                setPadding(0, NativeThemeHelper.dp(ctx, 10f), 0, NativeThemeHelper.dp(ctx, 8f))
-            }
-            val div = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1) }
 
+            // Timestamp + device icon row
+            val timeRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(bodyPadH, NativeThemeHelper.dp(ctx, 10f), bodyPadH, NativeThemeHelper.dp(ctx, 8f))
+            }
+            val timeTv = TextView(ctx).apply {
+                textSize = 11.5f
+            }
+            val clientIv = ImageView(ctx).apply {
+                val sz = NativeThemeHelper.dp(ctx, 13f)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                    marginStart = NativeThemeHelper.dp(ctx, 5f)
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                visibility = View.GONE
+            }
+            timeRow.addView(timeTv)
+            timeRow.addView(clientIv)
+
+            val div = View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            }
+
+            // Sleek monochrome outline action bar (official Screenshot 1)
             val footerRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, NativeThemeHelper.dp(ctx, 4f), 0, 0)
+                setPadding(NativeThemeHelper.dp(ctx, 12f), NativeThemeHelper.dp(ctx, 4f), NativeThemeHelper.dp(ctx, 12f), NativeThemeHelper.dp(ctx, 4f))
             }
-            fun actionBtn(label: String): TextView = TextView(ctx).apply {
-                text = label
-                textSize = 13f
-                setPadding(NativeThemeHelper.dp(ctx, 10f), NativeThemeHelper.dp(ctx, 6f), NativeThemeHelper.dp(ctx, 10f), NativeThemeHelper.dp(ctx, 6f))
+            val iconSz = NativeThemeHelper.dp(ctx, 19f)
+            val btnPadH = NativeThemeHelper.dp(ctx, 8f)
+            val btnPadV = NativeThemeHelper.dp(ctx, 8f)
+
+            val likeWrap = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
                 NativeThemeHelper.applyRipple(this, borderless = true)
             }
-            val likeBtn = actionBtn("👍")
-            val dislikeBtn = actionBtn("👎")
-            val fSpacer = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
-            val replyBtn = actionBtn("💬 回复")
-            val moreBtn = actionBtn("＋")
+            val likeIv = ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_nga_thumb_up)
+                layoutParams = LinearLayout.LayoutParams(iconSz, iconSz)
+            }
+            val likeCountTv = TextView(ctx).apply {
+                textSize = 12f
+                setPadding(NativeThemeHelper.dp(ctx, 4f), 0, 0, 0)
+            }
+            likeWrap.addView(likeIv)
+            likeWrap.addView(likeCountTv)
 
-            footerRow.addView(likeBtn)
-            footerRow.addView(dislikeBtn)
+            val dislikeWrap = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = NativeThemeHelper.dp(ctx, 16f)
+                }
+                NativeThemeHelper.applyRipple(this, borderless = true)
+            }
+            val dislikeIv = ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_nga_thumb_down)
+                layoutParams = LinearLayout.LayoutParams(iconSz, iconSz)
+            }
+            val dislikeCountTv = TextView(ctx).apply {
+                textSize = 12f
+                setPadding(NativeThemeHelper.dp(ctx, 4f), 0, 0, 0)
+            }
+            dislikeWrap.addView(dislikeIv)
+            dislikeWrap.addView(dislikeCountTv)
+
+            val fSpacer = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+
+            val replyBtn = ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_nga_comment)
+                setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
+                layoutParams = LinearLayout.LayoutParams(iconSz + btnPadH * 2, iconSz + btnPadV * 2)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                NativeThemeHelper.applyRipple(this, borderless = true)
+            }
+            val moreBtn = ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_nga_plus)
+                setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
+                layoutParams = LinearLayout.LayoutParams(iconSz + btnPadH * 2, iconSz + btnPadV * 2).apply {
+                    marginStart = NativeThemeHelper.dp(ctx, 10f)
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                NativeThemeHelper.applyRipple(this, borderless = true)
+            }
+
+            footerRow.addView(likeWrap)
+            footerRow.addView(dislikeWrap)
             footerRow.addView(fSpacer)
             footerRow.addView(replyBtn)
             footerRow.addView(moreBtn)
 
             card.addView(headerRow)
+            card.addView(headerDiv)
             card.addView(bodyBox)
             card.addView(attachBox)
             card.addView(commentBox)
-            card.addView(timeTv)
+            card.addView(timeRow)
             card.addView(div)
             card.addView(footerRow)
 
-            val gap = View(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 8f))
+            val outerDiv = View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 1f))
             }
 
             wrapper.addView(card)
-            wrapper.addView(gap)
-            return FloorVH(wrapper, card, avatarIv, authorTv, metaTv, louTv, bodyBox, attachBox, commentBox, timeTv, div, likeBtn, dislikeBtn, replyBtn, moreBtn, gap)
+            wrapper.addView(outerDiv)
+            return FloorVH(
+                wrapper, card, avatarIv, authorTv, metaTv, louTv, headerDiv,
+                bodyBox, attachBox, commentBox, timeTv, clientIv, div,
+                likeWrap, likeIv, likeCountTv, dislikeWrap, dislikeIv, dislikeCountTv,
+                replyBtn, moreBtn, outerDiv
+            )
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             if (position == 0) {
                 val h = holder as TitleVH
-                h.box.setBackgroundColor(palette.cardBg)
+                val titleBg = if (palette.isDark) palette.cardBg else Color.parseColor("#FFF9E8")
+                h.box.setBackgroundColor(titleBg)
                 h.titleTv.text = threadTitle
                 h.titleTv.setTextColor(palette.textPrimary)
-                h.div.setBackgroundColor(palette.divider)
+                h.div.setBackgroundColor(if (palette.isDark) palette.divider else Color.parseColor("#E9DFC4"))
                 return
             }
 
             val h = holder as FloorVH
-            val floor = floors[position - 1]
+            val floorIndex = position - 1
+            val floor = floors[floorIndex]
             val ctx = h.itemView.context
 
-            h.card.setBackgroundColor(palette.cardBg)
-            h.gap.setBackgroundColor(palette.canvasBg)
-            h.div.setBackgroundColor(palette.divider)
+            // Official alternating parchment floor bands (#FFF9E8 / #FAF2DC in light, #121212 / #181818 in AMOLED dark)
+            val floorBg = if (palette.isDark) {
+                if (floorIndex % 2 == 0) Color.parseColor("#121212") else Color.parseColor("#181818")
+            } else {
+                if (floorIndex % 2 == 0) Color.parseColor("#FFF9E8") else Color.parseColor("#FAF2DC")
+            }
+            val innerHairline = if (palette.isDark) Color.parseColor("#222222") else Color.parseColor("#EFE6CE")
+            val outerBorder = if (palette.isDark) Color.parseColor("#2A2A2A") else Color.parseColor("#E6DCBF")
+            val iconTint = if (palette.isDark) Color.parseColor("#888888") else Color.parseColor("#8E8673")
+
+            h.card.setBackgroundColor(floorBg)
+            h.headerDiv.setBackgroundColor(innerHairline)
+            h.div.setBackgroundColor(innerHairline)
+            h.outerDiv.setBackgroundColor(outerBorder)
 
             // Blocked floor collapsed placeholder
             if (floor.isBlocked && floor.pid !in tempRevealedPids) {
+                h.avatarIv.setImageResource(R.drawable.ic_nga_default_avatar)
                 h.authorTv.text = "已屏蔽 ${floor.lou}楼（${floor.author}）"
                 h.authorTv.setTextColor(palette.textSecondary)
                 h.metaTv.text = "点击临时展开查看"
                 h.metaTv.setTextColor(palette.authorGold)
                 h.louTv.text = ""
+                h.louTv.background = null
                 h.bodyBox.removeAllViews()
                 h.attachBox.visibility = View.GONE
                 h.commentBox.visibility = View.GONE
                 h.timeTv.text = ""
+                h.clientIv.visibility = View.GONE
                 h.card.setOnClickListener {
                     tempRevealedPids.add(floor.pid)
                     notifyItemChanged(position)
@@ -734,28 +844,46 @@ class ThreadDetailActivity : AppCompatActivity() {
             }
             h.card.setOnClickListener(null)
 
-            h.avatarIv.background = NativeThemeHelper.roundedBg(palette.railBg, 20f, ctx)
+            h.avatarIv.background = null
             if (floor.avatarUrl.isNotBlank()) {
-                Glide.with(h.avatarIv).load(floor.avatarUrl).transform(CircleCrop()).into(h.avatarIv)
+                Glide.with(h.avatarIv)
+                    .load(floor.avatarUrl)
+                    .placeholder(R.drawable.ic_nga_default_avatar)
+                    .error(R.drawable.ic_nga_default_avatar)
+                    .transform(CircleCrop())
+                    .into(h.avatarIv)
             } else {
-                h.avatarIv.setImageResource(android.R.drawable.sym_def_app_icon)
+                Glide.with(h.avatarIv).clear(h.avatarIv)
+                h.avatarIv.setImageResource(R.drawable.ic_nga_default_avatar)
             }
 
             val opSuffix = if (floor.authorId == opAuthorId && floor.lou > 0) "  [楼主]" else ""
             val muteSuffix = if (floor.isMuted) "  (禁言)" else ""
             h.authorTv.text = "${floor.author}$opSuffix$muteSuffix"
-            h.authorTv.setTextColor(palette.authorGold)
+            h.authorTv.setTextColor(if (palette.isDark) palette.accentGold else Color.parseColor("#CFA060"))
 
+            val repDisplay = floor.reputation.toString().removeSuffix(".0")
             val metaText = buildString {
                 if (floor.memberGroup.isNotBlank()) append("级别:${floor.memberGroup} ")
-                append("威望:${floor.reputation} ")
+                if (repDisplay.isNotBlank()) append("威望:$repDisplay ")
                 if (floor.postCount.isNotBlank()) append("发帖:${floor.postCount}")
             }.trim()
             h.metaTv.text = metaText
-            h.metaTv.setTextColor(palette.textSecondary)
+            h.metaTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#9B927D"))
 
-            h.louTv.text = if (floor.lou == 0) "主楼" else "${floor.lou}楼"
-            h.louTv.setTextColor(if (floor.lou == 0) palette.authorGold else palette.textSecondary)
+            if (floor.lou == 0) {
+                h.louTv.text = "楼主"
+                h.louTv.textSize = 11.5f
+                h.louTv.setTextColor(Color.parseColor("#D49B3E"))
+                h.louTv.background = NativeThemeHelper.roundedBg(Color.TRANSPARENT, 4f, ctx, Color.parseColor("#E5A93C"), 1f)
+                h.louTv.setPadding(NativeThemeHelper.dp(ctx, 11f), NativeThemeHelper.dp(ctx, 3.5f), NativeThemeHelper.dp(ctx, 11f), NativeThemeHelper.dp(ctx, 3.5f))
+            } else {
+                h.louTv.text = "${floor.lou}楼"
+                h.louTv.textSize = 13f
+                h.louTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#A49B85"))
+                h.louTv.background = null
+                h.louTv.setPadding(0, 0, 0, 0)
+            }
 
             val blocks = floor.parsedBlocks.ifEmpty { UbbParser.parse(floor.content, domain) }
             val allImages = floor.allImages.ifEmpty {
@@ -821,41 +949,60 @@ class ThreadDetailActivity : AppCompatActivity() {
                 h.commentBox.visibility = View.GONE
             }
 
-            val clientTag = when (floor.fromClientModel) {
-                "android" -> "  Android"
-                "ios" -> "  iOS"
-                else -> ""
+            h.timeTv.text = floor.postDate
+            h.timeTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#B2AA96"))
+            when (floor.fromClientModel) {
+                "android" -> {
+                    h.clientIv.visibility = View.VISIBLE
+                    h.clientIv.setImageResource(R.drawable.ic_nga_android)
+                }
+                "ios" -> {
+                    h.clientIv.visibility = View.VISIBLE
+                    h.clientIv.setImageResource(R.drawable.ic_nga_apple)
+                }
+                else -> h.clientIv.visibility = View.GONE
             }
-            h.timeTv.text = "${floor.postDate}$clientTag"
-            h.timeTv.setTextColor(palette.textSecondary)
 
-            h.likeBtn.text = if (floor.score > 0) "👍 ${floor.score}" else "👍"
-            h.likeBtn.setTextColor(palette.textSecondary)
-            h.likeBtn.setOnClickListener {
+            h.likeIv.setColorFilter(iconTint)
+            h.likeCountTv.text = if (floor.score > 0) floor.score.toString() else ""
+            h.likeCountTv.visibility = if (floor.score > 0) View.VISIBLE else View.GONE
+            h.likeCountTv.setTextColor(iconTint)
+            h.likeWrap.setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
                 onVote(floor, true)
             }
 
-            h.dislikeBtn.text = if (floor.score2 > 0) "👎 ${floor.score2}" else "👎"
-            h.dislikeBtn.setTextColor(palette.textSecondary)
-            h.dislikeBtn.setOnClickListener {
+            h.dislikeIv.setColorFilter(iconTint)
+            h.dislikeCountTv.text = if (floor.score2 > 0) floor.score2.toString() else ""
+            h.dislikeCountTv.visibility = if (floor.score2 > 0) View.VISIBLE else View.GONE
+            h.dislikeCountTv.setTextColor(iconTint)
+            h.dislikeWrap.setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
                 onVote(floor, false)
             }
 
-            h.replyBtn.setTextColor(palette.textSecondary)
+            h.replyBtn.setColorFilter(iconTint)
             h.replyBtn.setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
                 onQuote(floor)
             }
 
-            h.moreBtn.setTextColor(palette.textSecondary)
+            h.moreBtn.setColorFilter(iconTint)
             h.moreBtn.setOnClickListener { anchor ->
                 val pop = PopupMenu(ctx, anchor)
                 pop.menu.add(0, 1, 0, "发表贴条")
-                pop.menu.add(0, 2, 1, "屏蔽该用户 (${floor.author})")
+                pop.menu.add(0, 2, 1, "复制本楼文本")
+                pop.menu.add(0, 3, 2, "屏蔽该用户 (${floor.author})")
                 pop.setOnMenuItemClickListener { m ->
-                    if (m.itemId == 1) onComment(floor) else onBlock(floor)
+                    when (m.itemId) {
+                        1 -> onComment(floor)
+                        2 -> {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("nga_floor", floor.content))
+                            Toast.makeText(ctx, "已复制楼层内容", Toast.LENGTH_SHORT).show()
+                        }
+                        3 -> onBlock(floor)
+                    }
                     true
                 }
                 pop.show()
