@@ -27,6 +27,14 @@ object NgaReaderXmlParser {
         val trimmed = if (xmlStart > 0) cleaned.substring(xmlStart) else cleaned
         val sanitized = BARE_AMP_REGEX.replace(BARE_LT_REGEX.replace(trimmed, "&lt;"), "&amp;")
 
+        return runCatching { parseXmlStrict(sanitized) }.getOrElse { firstErr ->
+            // Rescue truncated XML streams (e.g. NGA server cutting off mid-<content> -> END_DOCUMENT)
+            val repaired = repairTruncatedXml(sanitized)
+            runCatching { parseXmlStrict(repaired) }.getOrElse { throw firstErr }
+        }
+    }
+
+    private fun parseXmlStrict(xmlBody: String): JSONObject {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             isExpandEntityReferences = false
@@ -34,10 +42,49 @@ object NgaReaderXmlParser {
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
-        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(sanitized)))
+        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xmlBody)))
         val rootEl = doc.documentElement ?: throw IllegalStateException("XML 缺少根节点")
         val dataObj = elementToValue(rootEl) as? JSONObject ?: JSONObject()
         return JSONObject().apply { put("data", dataObj) }
+    }
+
+    /**
+     * Closes unclosed XML tags when NGA's PHP server truncates the response mid-floor
+     * (e.g. `expected: END_TAG {}content (position: END_DOCUMENT)`), preserving every floor received so far.
+     */
+    fun repairTruncatedXml(xml: String): String {
+        // Strip incomplete trailing tag fragment like `<con` or `</it`
+        val lastLt = xml.lastIndexOf('<')
+        val lastGt = xml.lastIndexOf('>')
+        var safe = if (lastLt > lastGt) xml.substring(0, lastLt) else xml
+        // Close unclosed CDATA if truncated inside <![CDATA[...
+        val lastCdataOpen = safe.lastIndexOf("<![CDATA[")
+        val lastCdataClose = safe.lastIndexOf("]]>")
+        if (lastCdataOpen > lastCdataClose) {
+            safe += "]]>"
+        }
+        val stack = ArrayDeque<String>()
+        val tagRegex = Regex("<(/?)([A-Za-z_][A-Za-z0-9_:-]*)(?:\\s[^>]*)?(/?)>")
+        for (m in tagRegex.findAll(safe)) {
+            val isClosing = m.groupValues[1] == "/"
+            val name = m.groupValues[2]
+            val isSelfClosing = m.groupValues[3] == "/"
+            if (isSelfClosing) continue
+            if (isClosing) {
+                while (stack.isNotEmpty()) {
+                    val top = stack.removeLast()
+                    if (top == name) break
+                }
+            } else {
+                stack.addLast(name)
+            }
+        }
+        if (stack.isEmpty()) return safe
+        val sb = StringBuilder(safe)
+        while (stack.isNotEmpty()) {
+            sb.append("</").append(stack.removeLast()).append('>')
+        }
+        return sb.toString()
     }
 
     private fun elementToValue(element: Element): Any {

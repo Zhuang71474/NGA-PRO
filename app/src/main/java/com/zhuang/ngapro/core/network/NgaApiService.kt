@@ -196,33 +196,33 @@ class NgaApiService(private val http: NgaHttpClient) {
         // Attempt 1: fast JSON (__output=8, GB18030) with sanitized control-char escaping + WP UA
         val url8 = "$primaryHost/read.php?$baseQuery&__output=8&noprefix&v2"
         val firstTry = runCatching { parseThreadDetail(http.getGbk(url8, wpHeaders), page) }
-        if (firstTry.isSuccess) return@runCatching firstTry.getOrThrow()
+        if (firstTry.isSuccess && firstTry.getOrThrow().floors.isNotEmpty()) return@runCatching firstTry.getOrThrow()
 
-        // Attempt 2: MNGA's battle-tested POST compact XML (`lite=xml&__output=10&__inchst=UTF8` + WP UA)
+        // Attempt 2: Plain Web HTML (`GET read.php?tid=...&page=...`) — immune to NGA PHP JSON/XML mid-post truncation!
+        val urlHtml = "$primaryHost/read.php?$baseQuery"
+        val webTry = runCatching { parseThreadDetailHtml(http.getGbk(urlHtml), page, tid) }
+        if (webTry.isSuccess && webTry.getOrThrow().floors.isNotEmpty()) return@runCatching webTry.getOrThrow()
+
+        // Attempt 3: MNGA's POST compact XML (`lite=xml&__output=10&__inchst=UTF8`) + truncated-XML auto-repair
         val urlXml10 = "$primaryHost/read.php?$baseQuery&lite=xml&__output=10&__inchst=UTF8"
         val xmlTry = runCatching {
             parseThreadDetailXml(http.postFormFieldsUtf8(urlXml10, authFields, wpHeaders), page)
         }
-        if (xmlTry.isSuccess) return@runCatching xmlTry.getOrThrow()
+        if (xmlTry.isSuccess && xmlTry.getOrThrow().floors.isNotEmpty()) return@runCatching xmlTry.getOrThrow()
 
-        // Attempt 3: plain GET compact XML (`lite=xml&__output=10` + WP UA)
-        val xmlGetTry = runCatching {
-            parseThreadDetailXml(http.getGbk(urlXml10, wpHeaders), page)
-        }
-        if (xmlGetTry.isSuccess) return@runCatching xmlGetTry.getOrThrow()
-
-        // Attempt 4: failover host JSON (__output=8 then __output=11)
-        val failoverUrl8 = "$failoverHost/read.php?$baseQuery&__output=8&noprefix&v2"
-        val failover8Try = runCatching { parseThreadDetail(http.getGbk(failoverUrl8, wpHeaders), page) }
-        if (failover8Try.isSuccess) return@runCatching failover8Try.getOrThrow()
+        // Attempt 4: Failover host Web HTML + JSON
+        val failoverHtmlUrl = "$failoverHost/read.php?$baseQuery"
+        val failoverHtmlTry = runCatching { parseThreadDetailHtml(http.getGbk(failoverHtmlUrl), page, tid) }
+        if (failoverHtmlTry.isSuccess && failoverHtmlTry.getOrThrow().floors.isNotEmpty()) return@runCatching failoverHtmlTry.getOrThrow()
 
         val failoverUrl11 = "$failoverHost/read.php?$baseQuery&__output=11&noprefix&v2"
         val failover11Try = runCatching { parseThreadDetail(http.getUtf8(failoverUrl11, wpHeaders), page) }
-        if (failover11Try.isSuccess) return@runCatching failover11Try.getOrThrow()
+        if (failover11Try.isSuccess && failover11Try.getOrThrow().floors.isNotEmpty()) return@runCatching failover11Try.getOrThrow()
 
-        val e1 = firstTry.exceptionOrNull()?.message?.take(48).orEmpty()
-        val e2 = xmlTry.exceptionOrNull()?.message?.take(48).orEmpty()
-        throw IllegalStateException("帖子解析失败，点击重试\nJSON:$e1 | XML:$e2")
+        val e1 = firstTry.exceptionOrNull()?.message?.take(42).orEmpty()
+        val e2 = webTry.exceptionOrNull()?.message?.take(42).orEmpty()
+        val e3 = xmlTry.exceptionOrNull()?.message?.take(42).orEmpty()
+        throw IllegalStateException("帖子解析失败，点击重试\nJSON:$e1\nHTML:$e2 | XML:$e3")
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {
@@ -232,6 +232,11 @@ class NgaApiService(private val http: NgaHttpClient) {
 
     fun parseThreadDetailXml(rawXml: String, page: Int): ThreadDetailResult {
         val root = NgaReaderXmlParser.parseToRootObject(rawXml)
+        return parseThreadDetailObject(root, page)
+    }
+
+    fun parseThreadDetailHtml(rawHtml: String, page: Int, fallbackTid: Int = 0): ThreadDetailResult {
+        val root = NgaWebHtmlParser.parseToRootObject(rawHtml, fallbackTid)
         return parseThreadDetailObject(root, page)
     }
 

@@ -177,4 +177,51 @@ class NgaApiServiceV21Test {
         assertTrue(parsed.floors[0].content.contains("正文第二行"))
         assertTrue(parsed.floors[0].signature.contains("第二行"))
     }
+
+    @Test
+    fun rescuesTruncatedXmlCutOffInsideContent() {
+        val truncatedXml = """
+            <root>
+              <__T><tid>555</tid><fid>-7</fid><subject>截断恢复测试</subject><authorid>10</authorid><author>楼主A</author></__T>
+              <__ROWS>2</__ROWS><__R__ROWS>2</__R__ROWS><__R__ROWS_PAGE>20</__R__ROWS_PAGE>
+              <__U><item><uid>10</uid><username>楼主A</username><postnum>50</postnum></item><item><uid>20</uid><username>二楼B</username><postnum>100</postnum></item></__U>
+              <__R>
+                <item><pid>100</pid><tid>555</tid><fid>-7</fid><lou>0</lou><authorid>10</authorid><content>完整的主楼内容</content><postdate>刚刚</postdate></item>
+                <item><pid>101</pid><tid>555</tid><fid>-7</fid><lou>1</lou><authorid>20</authorid><content>二楼内容在这里突然被NGA服务器截断了
+        """.trimIndent()
+        val parsed = api.parseThreadDetailXml(truncatedXml, 1)
+        assertEquals(2, parsed.floors.size)
+        assertEquals("完整的主楼内容", parsed.floors[0].content)
+        assertTrue(parsed.floors[1].content.contains("二楼内容在这里突然被NGA服务器截断了"))
+    }
+
+    @Test
+    fun parsesPlainWebHtmlFallback() {
+        val html = """
+            <html><head><title>财报真的大爆雷了？ NGA玩家社区</title></head><body>
+            <script>
+            var __CURRENT_FID = -7;
+            var __CURRENT_TID = 445566;
+            var __PAGE = {0:'/read.php?tid=445566',1:42,2:1,3:20};
+            commonui.userInfo.setAll({"1001":{"uid":1001,"username":"大漩涡水友","memberid":39,"rvrc":20,"postnum":321,"regdate":1577808000,"money":50000},"__GROUPS":{"39":{"0":"学徒"}}});
+            </script>
+            <h3 id='postsubject0'>财报真的大爆雷了？</h3>
+            <span id='postdate0'>2026-12-09 16:00</span>
+            <span id='postcontent0' class='postcontent ubbcode'>HTML直出永远不会被JSON截断<br/>第二行正文</span>
+            <script>
+            commonui.postArg.proc(0,'','','','','','','','','',0,0,'',1001,1796803200,'0,15,4',30,'','','8 vivo V2408A','','',0);
+            </script>
+            </body></html>
+        """.trimIndent()
+        val parsed = api.parseThreadDetailHtml(html, 1, 445566)
+        assertEquals(445566, parsed.tid)
+        assertEquals(42, parsed.totalRows)
+        assertEquals(1, parsed.floors.size)
+        val f0 = parsed.floors[0]
+        assertEquals("大漩涡水友", f0.author)
+        assertEquals(15, f0.score)
+        assertEquals(4, f0.score2)
+        assertEquals("Android · vivo V2408A", f0.clientDeviceLabel)
+        assertTrue(f0.content.contains("HTML直出永远不会被JSON截断"))
+    }
 }
