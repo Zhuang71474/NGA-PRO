@@ -2,13 +2,16 @@ package com.zhuang.ngapro.ui.screens.login
 
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +37,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,9 +59,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.zhuang.ngapro.core.data.model.AppSettings
 import com.zhuang.ngapro.core.data.repo.NgaRepository
 import com.zhuang.ngapro.ui.theme.LocalNgaColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val NGA_WEB_LOGIN_URL = "https://ngabbs.com/nuke.php?__lib=login&__act=account&login"
+private val LOGIN_ENDPOINTS = listOf(
+    "bbs.nga.cn" to "https://bbs.nga.cn/nuke.php?__lib=login&__act=account&login",
+    "nga.178.com" to "https://nga.178.com/nuke.php?__lib=login&__act=account&login",
+    "ngabbs.com" to "https://ngabbs.com/nuke.php?__lib=login&__act=account&login",
+    "网页版登录框" to "https://bbs.nga.cn/nuke.php?__lib=login&__act=login_ui"
+)
+
+private const val MOBILE_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 15; V2408A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -71,14 +85,26 @@ fun LoginScreen(
     val settings by repo.settingsFlow.collectAsState(initial = AppSettings())
     val savedAccounts by repo.savedAccountsFlow.collectAsState(initial = emptyList())
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: 网页登录, 1: Cookie导入与多账号
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: 网页登录, 1: Cookie / 多账号
+    var selectedEndpointIdx by remember { mutableIntStateOf(0) }
     var progress by remember { mutableIntStateOf(0) }
     var capturedOnce by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    fun tryCaptureCookie(rawCookie: String?) {
-        if (rawCookie.isNullOrBlank() || capturedOnce) return
-        val uid = Regex("ngaPassportUid=([^;\\s]+)").find(rawCookie)?.groupValues?.get(1).orEmpty()
-        val cid = Regex("ngaPassportCid=([^;\\s]+)").find(rawCookie)?.groupValues?.get(1).orEmpty()
+    fun scanAllCookies(showNotFoundToast: Boolean = false) {
+        if (capturedOnce) return
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val combined = listOfNotNull(
+            webViewRef?.url?.let { cm.getCookie(it) },
+            cm.getCookie("https://bbs.nga.cn"),
+            cm.getCookie("https://nga.178.com"),
+            cm.getCookie("https://ngabbs.com"),
+            cm.getCookie("https://account.178.com")
+        ).joinToString("; ")
+
+        val uid = Regex("ngaPassportUid=([^;\\s]+)").find(combined)?.groupValues?.get(1).orEmpty()
+        val cid = Regex("ngaPassportCid=([^;\\s]+)").find(combined)?.groupValues?.get(1).orEmpty()
         if (uid.isNotBlank() && cid.isNotBlank()) {
             capturedOnce = true
             scope.launch {
@@ -86,6 +112,16 @@ fun LoginScreen(
                 Toast.makeText(context, "登录成功（UID:$uid）", Toast.LENGTH_SHORT).show()
                 onLoginSuccess()
             }
+        } else if (showNotFoundToast) {
+            Toast.makeText(context, "尚未检测到登录 Cookie，请先完成页面登录", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // Periodically poll WebView cookies because NGA's login dialog succeeds via AJAX/iframe without top-level reload
+    LaunchedEffect(selectedTab, capturedOnce) {
+        while (selectedTab == 0 && !capturedOnce) {
+            delay(1500)
+            scanAllCookies(showNotFoundToast = false)
         }
     }
 
@@ -106,7 +142,18 @@ fun LoginScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
             }
-            Text("账号登录与切换", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = "账号登录与切换",
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            if (selectedTab == 0) {
+                TextButton(onClick = { scanAllCookies(showNotFoundToast = true) }) {
+                    Text("读取登录", color = colors.accentGold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
 
         TabRow(
@@ -119,6 +166,36 @@ fun LoginScreen(
         }
 
         if (selectedTab == 0) {
+            // Quick login endpoint switcher bar (solves gray overlay / blocked domain issues)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.cardBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("节点:", color = colors.textSecondary, fontSize = 12.sp)
+                LOGIN_ENDPOINTS.forEachIndexed { idx, (label, url) ->
+                    val active = idx == selectedEndpointIdx
+                    Text(
+                        text = label,
+                        color = if (active) Color(0xFF1A1A1A) else colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) colors.accentGold else colors.railBg)
+                            .clickable {
+                                selectedEndpointIdx = idx
+                                webViewRef?.loadUrl(url)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             if (progress in 1..99) {
                 LinearProgressIndicator(
                     progress = { progress / 100f },
@@ -126,35 +203,62 @@ fun LoginScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.WHITE)
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        this.settings.javaScriptEnabled = true
-                        this.settings.domStorageEnabled = true
-                        this.settings.javaScriptCanOpenWindowsAutomatically = true
+                        with(this.settings) {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            builtInZoomControls = false
+                            setSupportMultipleWindows(false)
+                            javaScriptCanOpenWindowsAutomatically = true
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            userAgentString = MOBILE_CHROME_UA
+                        }
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress
+                            }
+
+                            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                if (!message.isNullOrBlank()) {
+                                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                                }
+                                result?.confirm()
+                                scanAllCookies(showNotFoundToast = false)
+                                return true
+                            }
+
+                            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                                result?.confirm()
+                                scanAllCookies(showNotFoundToast = false)
+                                return true
                             }
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val u = request?.url?.toString() ?: return false
-                                view?.loadUrl(u)
+                                if (u.startsWith("http://") || u.startsWith("https://")) {
+                                    view?.loadUrl(u)
+                                    return true
+                                }
                                 return true
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                val c1 = CookieManager.getInstance().getCookie(url ?: NGA_WEB_LOGIN_URL)
-                                val c2 = CookieManager.getInstance().getCookie("https://ngabbs.com")
-                                val c3 = CookieManager.getInstance().getCookie("https://bbs.nga.cn")
-                                tryCaptureCookie(listOfNotNull(c1, c2, c3).joinToString("; "))
+                                scanAllCookies(showNotFoundToast = false)
                             }
                         }
-                        loadUrl(NGA_WEB_LOGIN_URL)
+                        webViewRef = this
+                        loadUrl(LOGIN_ENDPOINTS[selectedEndpointIdx].second)
                     }
                 },
                 modifier = Modifier.fillMaxSize()

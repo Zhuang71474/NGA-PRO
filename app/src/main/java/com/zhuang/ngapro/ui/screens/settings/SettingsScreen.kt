@@ -287,7 +287,7 @@ fun SettingsScreen(
             // 5. 关于与协议
             SettingsSectionCard(title = "关于 NGA玩家社区PRO") {
                 Text(
-                    text = "版本 2.0.1 · 官方同款原生引擎（RecyclerView + ViewPager2 + FastJson + 144Hz）\n" +
+                    text = "版本 2.0.2 · 官方同款原生引擎（RecyclerView + ViewPager2 + FastJson + 144Hz）\n" +
                         "零开屏广告 · 零信息流广告 · 零楼层间广告\n" +
                         "网络协议与表情资源参考开源项目 ymback/NGA-CLIENT-VER-OPEN-SOURCE（GPL-2.0）。",
                     color = colors.textSecondary,
