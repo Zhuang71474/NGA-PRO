@@ -1563,12 +1563,17 @@ class ThreadDetailActivity : AppCompatActivity() {
             val baseTint = if (palette.isDark) Color.parseColor("#888888") else Color.parseColor("#8E8673")
             val activeLikeTint = Color.parseColor("#E5A93C")
             val activeDislikeTint = Color.parseColor("#D05A4A")
+            val softDislikeTint = if (palette.isDark) Color.parseColor("#C97568") else Color.parseColor("#B85D4E")
             val state = voteStates[floor.pid] ?: 0
 
-            val likeTint = if (state == 1) activeLikeTint else baseTint
-            h.likeIv.setColorFilter(likeTint)
-            h.likeCountTv.text = if (floor.score > 0) floor.score.toString() else ""
-            h.likeCountTv.visibility = if (floor.score > 0) View.VISIBLE else View.GONE
+            val likeTint = when {
+                state == 1 -> activeLikeTint
+                floor.score < 0 -> activeDislikeTint
+                else -> baseTint
+            }
+            h.likeIv.setColorFilter(if (state == 1) activeLikeTint else baseTint)
+            h.likeCountTv.text = if (floor.score != 0) floor.score.toString() else ""
+            h.likeCountTv.visibility = if (floor.score != 0) View.VISIBLE else View.GONE
             h.likeCountTv.setTextColor(likeTint)
             h.likeWrap.setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
@@ -1576,7 +1581,11 @@ class ThreadDetailActivity : AppCompatActivity() {
                 onVote(floor, true)
             }
 
-            val dislikeTint = if (state == -1) activeDislikeTint else baseTint
+            val dislikeTint = when {
+                state == -1 -> activeDislikeTint
+                floor.score2 > 0 -> softDislikeTint
+                else -> baseTint
+            }
             h.dislikeIv.setColorFilter(dislikeTint)
             h.dislikeCountTv.text = if (floor.score2 > 0) floor.score2.toString() else ""
             h.dislikeCountTv.visibility = if (floor.score2 > 0) View.VISIBLE else View.GONE

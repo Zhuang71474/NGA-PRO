@@ -437,7 +437,7 @@ class NgaApiService(private val http: NgaHttpClient) {
             alterInfo = row.str("alterinfo"),
             signature = signature,
             score = row.int("score"),
-            score2 = row.int("score_2"),
+            score2 = kotlin.math.abs(row.int("score_2").takeIf { it != 0 } ?: row.int("score2")),
             fromClient = fromClient,
             fromClientModel = clientModel,
             clientDeviceLabel = clientLabel,
