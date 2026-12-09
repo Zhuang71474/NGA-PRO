@@ -17,9 +17,16 @@ class NgaHttpClient(
     private val domainProvider: () -> String
 ) {
     companion object {
-        const val NGA_USER_AGENT = "Nga_Official/80023"
+        const val NGA_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 15; V2408A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        const val NGA_CLIENT_HEADER = "Nga_Official/90967"
         val GBK: Charset = Charset.forName("GB18030")
         private val GUEST_JS_REGEX = Regex("guestJs=([^;\\s\"']+)")
+    }
+
+    fun activeCredentials(): Pair<String, String> {
+        val parsed = PassportCookieParser.parse(cookieProvider())
+        return parsed.uid to parsed.cid
     }
 
     @Volatile
@@ -50,8 +57,9 @@ class NgaHttpClient(
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", NGA_USER_AGENT)
+            .header("X-User-Agent", NGA_CLIENT_HEADER)
+            .header("Referer", "${baseDomain()}/")
             .header("Accept-Charset", "GBK,utf-8;q=0.7,*;q=0.3")
-            .header("Connection", "close")
         val cookie = buildCookieHeader()
         if (cookie.isNotBlank()) {
             builder.header("Cookie", cookie)
@@ -108,6 +116,8 @@ class NgaHttpClient(
             .url(url)
             .post(body)
             .header("User-Agent", NGA_USER_AGENT)
+            .header("X-User-Agent", NGA_CLIENT_HEADER)
+            .header("Referer", "${baseDomain()}/")
         val cookie = buildCookieHeader()
         if (cookie.isNotBlank()) {
             builder.header("Cookie", cookie)
@@ -131,6 +141,37 @@ class NgaHttpClient(
             "${URLEncoder.encode(k, "GBK")}=${URLEncoder.encode(v, "GBK")}"
         }
         return postFormGbk(url, encoded, extraHeaders)
+    }
+
+    suspend fun postFormFieldsUtf8(
+        url: String,
+        fields: Map<String, String>,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String = withContext(Dispatchers.IO) {
+        val encoded = fields.entries.joinToString("&") { (k, v) ->
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+        }
+        val body = encoded.toByteArray(Charsets.UTF_8)
+            .toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+        val builder = Request.Builder()
+            .url(url)
+            .post(body)
+            .header("User-Agent", NGA_USER_AGENT)
+            .header("X-User-Agent", NGA_CLIENT_HEADER)
+            .header("Referer", "${baseDomain()}/")
+        val cookie = buildCookieHeader()
+        if (cookie.isNotBlank()) {
+            builder.header("Cookie", cookie)
+        }
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+        okHttpClient.newCall(builder.build()).execute().use { response ->
+            val bytes = response.body?.bytes() ?: ByteArray(0)
+            if (!response.isSuccessful && bytes.isEmpty()) {
+                throw IOException("HTTP ${response.code}: ${response.message}")
+            }
+            val respCharset = response.body?.contentType()?.charset() ?: GBK
+            String(bytes, respCharset)
+        }
     }
 
     suspend fun postMultipart(

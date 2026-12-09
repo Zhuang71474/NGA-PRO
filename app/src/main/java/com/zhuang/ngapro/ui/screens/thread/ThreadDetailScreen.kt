@@ -427,7 +427,7 @@ fun ThreadDetailScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         scope.launch {
                                             val msg = repo.voteFloor(tid, floor.pid, like)
-                                                .fold({ it }, { it.message ?: "操作失败" })
+                                                .fold({ it.message }, { it.message ?: "操作失败" })
                                             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
                                     },

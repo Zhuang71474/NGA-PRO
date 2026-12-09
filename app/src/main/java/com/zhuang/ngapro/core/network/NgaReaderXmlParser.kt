@@ -15,12 +15,16 @@ import javax.xml.parsers.DocumentBuilderFactory
 object NgaReaderXmlParser {
 
     private val ILLEGAL_XML_CHARS = Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F]")
+    // Escapes stray bare `<` inside text nodes (e.g. "1 < 2" or dangling `<` at EOF) while keeping valid tags/CDATA/comments
+    private val BARE_LT_REGEX = Regex("<(?![/?!A-Za-z_])")
+    private val BARE_AMP_REGEX = Regex("&(?!(?:amp|lt|gt|quot|apos|#\\d+|#x[0-9a-fA-F]+);)")
 
     fun parseToRootObject(rawXml: String): JSONObject {
         val cleaned = ILLEGAL_XML_CHARS.replace(rawXml.trimStart { it.isWhitespace() || it == '\uFEFF' }, "")
         val xmlStart = cleaned.indexOf('<')
         if (xmlStart < 0) throw IllegalStateException("XML 响应无效")
-        val body = if (xmlStart > 0) cleaned.substring(xmlStart) else cleaned
+        val trimmed = if (xmlStart > 0) cleaned.substring(xmlStart) else cleaned
+        val sanitized = BARE_AMP_REGEX.replace(BARE_LT_REGEX.replace(trimmed, "&lt;"), "&amp;")
 
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
@@ -29,7 +33,7 @@ object NgaReaderXmlParser {
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
-        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(body)))
+        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(sanitized)))
         val rootEl = doc.documentElement ?: throw IllegalStateException("XML 缺少根节点")
         val dataObj = elementToValue(rootEl) as? JSONObject ?: JSONObject()
         return JSONObject().apply { put("data", dataObj) }

@@ -17,6 +17,7 @@ import com.zhuang.ngapro.core.data.model.TopicItem
 import com.zhuang.ngapro.core.data.model.TopicListResult
 import com.zhuang.ngapro.core.data.model.UploadAttachmentResult
 import com.zhuang.ngapro.core.data.model.UserProfile
+import com.zhuang.ngapro.core.data.model.VoteFloorResult
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -178,27 +179,44 @@ class NgaApiService(private val http: NgaHttpClient) {
             if (pid != 0) append("&pid=$pid")
             if (authorId != 0) append("&authorid=$authorId")
         }
-        val url8 = "${http.baseDomain()}/read.php?$baseQuery&__output=8&noprefix&v2"
+        val primaryHost = http.baseDomain()
+        val failoverHost = if (primaryHost.contains("ngabbs.com")) "https://bbs.nga.cn" else "https://ngabbs.com"
+        val (uid, cid) = http.activeCredentials()
+        val authFields = if (uid.isNotBlank() && cid.isNotBlank()) {
+            mapOf("access_uid" to uid, "access_token" to cid)
+        } else {
+            emptyMap()
+        }
 
-        // Attempt 1: fast upstream JSON (__output=8, GB18030)
+        // Attempt 1: fast JSON (__output=8, GB18030) with modern Chrome UA + Referer
+        val url8 = "$primaryHost/read.php?$baseQuery&__output=8&noprefix&v2"
         val firstTry = runCatching { parseThreadDetail(http.getGbk(url8), page) }
         if (firstTry.isSuccess) return@runCatching firstTry.getOrThrow()
 
-        // Attempt 2: compact XML (lite=xml) — immune to PHP JSON `unclosed str` / GBK quote-eating bugs!
-        val urlXml = "${http.baseDomain()}/read.php?$baseQuery&lite=xml&v2"
-        val xmlTry = runCatching { parseThreadDetailXml(http.getGbk(urlXml), page) }
+        // Attempt 2: official app POST compact XML (lite=xml&__inchst=UTF8 + access_uid/access_token)
+        val urlXmlPost = "$primaryHost/read.php?$baseQuery&lite=xml&__inchst=UTF8"
+        val xmlTry = runCatching { parseThreadDetailXml(http.postFormFieldsUtf8(urlXmlPost, authFields), page) }
         if (xmlTry.isSuccess) return@runCatching xmlTry.getOrThrow()
 
-        // Attempt 3: UTF-8 JSON (__output=11)
-        val url11 = "${http.baseDomain()}/read.php?$baseQuery&__output=11&noprefix&v2"
-        val utf8Try = runCatching { parseThreadDetail(http.getUtf8(url11), page) }
-        if (utf8Try.isSuccess) return@runCatching utf8Try.getOrThrow()
+        // Attempt 3: official app POST compact XML output=10
+        val urlOut10 = "$primaryHost/read.php?$baseQuery&__output=10&__inchst=UTF8"
+        val out10Try = runCatching { parseThreadDetailXml(http.postFormFieldsUtf8(urlOut10, authFields), page) }
+        if (out10Try.isSuccess) return@runCatching out10Try.getOrThrow()
 
-        val rawErr = xmlTry.exceptionOrNull()?.message
-            ?: firstTry.exceptionOrNull()?.message
-            ?: utf8Try.exceptionOrNull()?.message
+        // Attempt 4: failover host JSON (__output=8 then __output=11)
+        val failoverUrl8 = "$failoverHost/read.php?$baseQuery&__output=8&noprefix&v2"
+        val failover8Try = runCatching { parseThreadDetail(http.getGbk(failoverUrl8), page) }
+        if (failover8Try.isSuccess) return@runCatching failover8Try.getOrThrow()
+
+        val failoverUrl11 = "$failoverHost/read.php?$baseQuery&__output=11&noprefix&v2"
+        val failover11Try = runCatching { parseThreadDetail(http.getUtf8(failoverUrl11), page) }
+        if (failover11Try.isSuccess) return@runCatching failover11Try.getOrThrow()
+
+        val rawErr = firstTry.exceptionOrNull()?.message
+            ?: xmlTry.exceptionOrNull()?.message
+            ?: failover8Try.exceptionOrNull()?.message
             ?: "帖子数据异常"
-        throw IllegalStateException("帖子解析失败：${rawErr.take(120)}")
+        throw IllegalStateException("帖子解析失败，请点击重试（${rawErr.take(80)}）")
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {
@@ -554,7 +572,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         else throw IllegalStateException("贴条失败，请确认登录及权限")
     }
 
-    suspend fun voteFloor(tid: Int, pid: Int, like: Boolean): Result<String> = runCatching {
+    suspend fun voteFloor(tid: Int, pid: Int, like: Boolean): Result<VoteFloorResult> = runCatching {
         val fields = mapOf(
             "__lib" to "topic_recommend",
             "__act" to "add",
@@ -564,10 +582,24 @@ class NgaApiService(private val http: NgaHttpClient) {
             "pid" to pid.toString(),
             "value" to if (like) "1" else "-1"
         )
-        val raw = http.postFormFieldsGbk("${http.baseDomain()}/nuke.php", fields)
+        val raw = http.postFormFieldsGbk(
+            "${http.baseDomain()}/nuke.php",
+            fields,
+            extraHeaders = mapOf("Referer" to "${http.baseDomain()}/read.php?tid=$tid")
+        )
+        parseVoteResult(raw, like)
+    }
+
+    fun parseVoteResult(raw: String, like: Boolean): VoteFloorResult {
         val root = parseObject(raw)
-        val msg = root.obj("data")?.str("0")
-        if (!msg.isNullOrBlank()) msg else extractErrorMessage(root)
+        if (root.obj("error") != null) {
+            throw IllegalStateException(extractErrorMessage(root))
+        }
+        val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
+        val msg = NgaJsonCleaner.unescapeHtmlEntities(data.str("0")).ifBlank { "操作成功" }
+        val rawDelta = data.str("1").trim().toIntOrNull()
+        val delta = rawDelta ?: if (like) 1 else -1
+        return VoteFloorResult(message = msg, delta = delta)
     }
 
     suspend fun addFavorite(tid: Int): Result<String> = runCatching {

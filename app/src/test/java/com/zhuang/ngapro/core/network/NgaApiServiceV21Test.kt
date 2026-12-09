@@ -150,4 +150,19 @@ class NgaApiServiceV21Test {
         assertEquals("iPhone 16 Pro", result.floors[1].clientDeviceLabel)
         assertEquals("ios", result.floors[1].fromClientModel)
     }
+
+    @Test
+    fun parsesVoteDeltaAndSanitizesDanglingLtInXml() {
+        val voteUp = api.parseVoteResult("""{"data":{"0":"操作成功","1":1}}""", like = true)
+        assertEquals("操作成功", voteUp.message)
+        assertEquals(1, voteUp.delta)
+
+        val voteCancel = api.parseVoteResult("""{"data":{"0":"操作成功","1":-1}}""", like = true)
+        assertEquals(-1, voteCancel.delta)
+
+        val dirtyXml = """<root><__T><tid>1</tid><fid>2</fid><subject>1 < 2 & test</subject></__T><__ROWS>1</__ROWS><__R__ROWS>1</__R__ROWS><__R__ROWS_PAGE>20</__R__ROWS_PAGE><__U></__U><__R><item><pid>10</pid><tid>1</tid><fid>2</fid><lou>0</lou><authorid>1</authorid><content>股价 < 100 & 跌了</content></item></__R></root>"""
+        val parsed = api.parseThreadDetailXml(dirtyXml, 1)
+        assertEquals(1, parsed.floors.size)
+        assertTrue(parsed.floors[0].content.contains("< 100"))
+    }
 }

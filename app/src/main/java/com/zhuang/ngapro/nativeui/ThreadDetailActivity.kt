@@ -223,8 +223,28 @@ class ThreadDetailActivity : AppCompatActivity() {
             },
             onVote = { floor, like ->
                 lifecycleScope.launch {
-                    val msg = repo.voteFloor(tid, floor.pid, like).fold({ it }, { it.message ?: "操作失败" })
-                    Toast.makeText(this@ThreadDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                    val res = repo.voteFloor(tid, floor.pid, like)
+                    res.onSuccess { vr ->
+                        val prevState = adapter.getVoteState(floor.pid)
+                        val (newScore, newScore2, newState) = computeNextVoteState(
+                            score = floor.score,
+                            score2 = floor.score2,
+                            prevState = prevState,
+                            like = like,
+                            delta = vr.delta
+                        )
+                        loadedFloors.forEachIndexed { idx, f ->
+                            if (f.pid == floor.pid) {
+                                loadedFloors[idx] = f.copy(score = newScore, score2 = newScore2)
+                            }
+                        }
+                        adapter.applyVoteUpdate(floor.pid, newScore, newScore2, newState)
+                        if (vr.message.isNotBlank() && vr.message != "操作成功") {
+                            Toast.makeText(this@ThreadDetailActivity, vr.message, Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure { err ->
+                        Toast.makeText(this@ThreadDetailActivity, err.message ?: "操作失败，请确认已登录", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onQuote = { floor ->
@@ -419,6 +439,7 @@ class ThreadDetailActivity : AppCompatActivity() {
                 applyThreadData(r, page, append = append, scrollToTop = !append && !pull)
             }.onFailure { err ->
                 if (loadedFloors.isEmpty()) {
+                    adapter.clearSkeleton()
                     emptyTv.visibility = View.VISIBLE
                     emptyTv.text = "${err.message ?: "帖子加载失败"}\n点击重试"
                 } else {
@@ -765,8 +786,33 @@ class ThreadDetailActivity : AppCompatActivity() {
         private var showSignature = false
         private var domain = "https://bbs.nga.cn"
         private val tempRevealedPids = mutableSetOf<Int>()
+        private val voteStates = mutableMapOf<Int, Int>() // pid -> 1 (like), -1 (dislike), 0 (none)
 
         fun isShowingSkeleton(): Boolean = showingSkeleton
+        fun getVoteState(pid: Int): Int = voteStates[pid] ?: 0
+
+        fun clearSkeleton() {
+            if (showingSkeleton) {
+                showingSkeleton = false
+                notifyDataSetChanged()
+            }
+        }
+
+        fun applyVoteUpdate(pid: Int, newScore: Int, newScore2: Int, newState: Int) {
+            voteStates[pid] = newState
+            val mutable = floors.toMutableList()
+            val changed = mutableListOf<Int>()
+            mutable.forEachIndexed { idx, f ->
+                if (f.pid == pid) {
+                    mutable[idx] = f.copy(score = newScore, score2 = newScore2)
+                    changed.add(idx + 1)
+                }
+            }
+            if (changed.isNotEmpty()) {
+                floors = mutable
+                changed.forEach { pos -> notifyItemChanged(pos, "vote_update") }
+            }
+        }
 
         fun showLoadingSkeleton(title: String) {
             threadTitle = title
@@ -828,8 +874,12 @@ class ThreadDetailActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
             if (payloads.isNotEmpty() && position > 0 && holder is FloorVH) {
                 val floor = floors.getOrNull(position - 1) ?: return
-                bindAuthorExtraMeta(holder, floor)
-                bindTimeAndDeviceRow(holder, floor)
+                if ("vote_update" in payloads) {
+                    bindVoteButtons(holder, floor)
+                } else {
+                    bindAuthorExtraMeta(holder, floor)
+                    bindTimeAndDeviceRow(holder, floor)
+                }
                 return
             }
             super.onBindViewHolder(holder, position, payloads)
@@ -1379,24 +1429,7 @@ class ThreadDetailActivity : AppCompatActivity() {
             }
 
             bindTimeAndDeviceRow(h, floor)
-
-            h.likeIv.setColorFilter(iconTint)
-            h.likeCountTv.text = if (floor.score > 0) floor.score.toString() else ""
-            h.likeCountTv.visibility = if (floor.score > 0) View.VISIBLE else View.GONE
-            h.likeCountTv.setTextColor(iconTint)
-            h.likeWrap.setOnClickListener {
-                NativeThemeHelper.tickHaptic(it)
-                onVote(floor, true)
-            }
-
-            h.dislikeIv.setColorFilter(iconTint)
-            h.dislikeCountTv.text = if (floor.score2 > 0) floor.score2.toString() else ""
-            h.dislikeCountTv.visibility = if (floor.score2 > 0) View.VISIBLE else View.GONE
-            h.dislikeCountTv.setTextColor(iconTint)
-            h.dislikeWrap.setOnClickListener {
-                NativeThemeHelper.tickHaptic(it)
-                onVote(floor, false)
-            }
+            bindVoteButtons(h, floor)
 
             h.replyBtn.setColorFilter(iconTint)
             h.replyBtn.setOnClickListener {
@@ -1524,6 +1557,72 @@ class ThreadDetailActivity : AppCompatActivity() {
                 }
                 else -> h.clientIv.visibility = View.GONE
             }
+        }
+
+        private fun bindVoteButtons(h: FloorVH, floor: FloorItem) {
+            val baseTint = if (palette.isDark) Color.parseColor("#888888") else Color.parseColor("#8E8673")
+            val activeLikeTint = Color.parseColor("#E5A93C")
+            val activeDislikeTint = Color.parseColor("#D05A4A")
+            val state = voteStates[floor.pid] ?: 0
+
+            val likeTint = if (state == 1) activeLikeTint else baseTint
+            h.likeIv.setColorFilter(likeTint)
+            h.likeCountTv.text = if (floor.score > 0) floor.score.toString() else ""
+            h.likeCountTv.visibility = if (floor.score > 0) View.VISIBLE else View.GONE
+            h.likeCountTv.setTextColor(likeTint)
+            h.likeWrap.setOnClickListener {
+                NativeThemeHelper.tickHaptic(it)
+                animateBounce(h.likeIv)
+                onVote(floor, true)
+            }
+
+            val dislikeTint = if (state == -1) activeDislikeTint else baseTint
+            h.dislikeIv.setColorFilter(dislikeTint)
+            h.dislikeCountTv.text = if (floor.score2 > 0) floor.score2.toString() else ""
+            h.dislikeCountTv.visibility = if (floor.score2 > 0) View.VISIBLE else View.GONE
+            h.dislikeCountTv.setTextColor(dislikeTint)
+            h.dislikeWrap.setOnClickListener {
+                NativeThemeHelper.tickHaptic(it)
+                animateBounce(h.dislikeIv)
+                onVote(floor, false)
+            }
+        }
+
+        private fun animateBounce(target: View) {
+            target.animate().cancel()
+            target.scaleX = 1f
+            target.scaleY = 1f
+            target.animate()
+                .scaleX(1.32f)
+                .scaleY(1.32f)
+                .setDuration(90L)
+                .withEndAction {
+                    target.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(110L)
+                        .start()
+                }
+                .start()
+        }
+    }
+
+    private fun computeNextVoteState(
+        score: Int,
+        score2: Int,
+        prevState: Int,
+        like: Boolean,
+        delta: Int
+    ): Triple<Int, Int, Int> {
+        return when {
+            like && delta == 2 -> Triple(score + 1, (score2 - 1).coerceAtLeast(0), 1)
+            !like && delta == -2 -> Triple((score - 1).coerceAtLeast(0), score2 + 1, -1)
+            like && delta > 0 -> Triple(score + delta, score2, 1)
+            like && delta < 0 -> Triple((score + delta).coerceAtLeast(0), score2, 0)
+            !like && delta < 0 -> Triple(score, score2 + (-delta), -1)
+            !like && delta > 0 -> Triple(score, (score2 - delta).coerceAtLeast(0), 0)
+            like -> Triple(if (prevState == 1) (score - 1).coerceAtLeast(0) else score + 1, score2, if (prevState == 1) 0 else 1)
+            else -> Triple(score, if (prevState == -1) (score2 - 1).coerceAtLeast(0) else score2 + 1, if (prevState == -1) 0 else -1)
         }
     }
 }

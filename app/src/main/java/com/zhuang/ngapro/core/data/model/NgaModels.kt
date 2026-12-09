@@ -222,6 +222,11 @@ data class UploadAttachmentResult(
     val url: String
 )
 
+data class VoteFloorResult(
+    val message: String,
+    val delta: Int
+)
+
 enum class ThemeMode(val label: String) {
     PARCHMENT("经典暖黄羊皮纸"),
     AMOLED_DARK("纯黑 AMOLED 护眼"),

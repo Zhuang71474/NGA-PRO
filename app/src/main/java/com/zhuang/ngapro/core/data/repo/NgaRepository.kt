@@ -16,6 +16,7 @@ import com.zhuang.ngapro.core.data.model.ThreadDetailResult
 import com.zhuang.ngapro.core.data.model.TopicListResult
 import com.zhuang.ngapro.core.data.model.UploadAttachmentResult
 import com.zhuang.ngapro.core.data.model.UserProfile
+import com.zhuang.ngapro.core.data.model.VoteFloorResult
 import com.zhuang.ngapro.core.data.prefs.SettingsRepository
 import com.zhuang.ngapro.core.network.AiSummaryClient
 import com.zhuang.ngapro.core.network.NgaApiService
@@ -298,7 +299,7 @@ class NgaRepository(
         }
     }
 
-    suspend fun voteFloor(tid: Int, pid: Int, like: Boolean): Result<String> =
+    suspend fun voteFloor(tid: Int, pid: Int, like: Boolean): Result<VoteFloorResult> =
         api.voteFloor(tid, pid, like)
 
     suspend fun addFavorite(tid: Int): Result<String> = api.addFavorite(tid)
