@@ -16,14 +16,31 @@
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".nativeui.MainNativeActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".nativeui.ForumActivity"
+            android:exported="false"
+            android:theme="@style/Theme.NgaPro.ActivitySlide"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
+            android:name=".nativeui.ThreadDetailActivity"
+            android:exported="false"
+            android:theme="@style/Theme.NgaPro.ActivitySlide"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
+            android:name=".nativeui.ComposeFeatureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.NgaPro.ActivitySlide"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

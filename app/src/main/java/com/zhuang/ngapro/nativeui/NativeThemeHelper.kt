@@ -1,0 +1,161 @@
+package com.zhuang.ngapro.nativeui
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.util.TypedValue
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.WindowInsetsController
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.zhuang.ngapro.core.data.model.ThemeMode
+
+data class NativePalette(
+    val isDark: Boolean,
+    val topBarBg: Int,
+    val topBarContent: Int,
+    val topBarMuted: Int,
+    val canvasBg: Int,
+    val cardBg: Int,
+    val railBg: Int,
+    val quoteBg: Int,
+    val divider: Int,
+    val textPrimary: Int,
+    val textSecondary: Int,
+    val authorGold: Int,
+    val accentGold: Int,
+    val stickyRed: Int,
+    val fabBg: Int,
+    val fabIcon: Int,
+    val bottomBarBg: Int,
+    val statsCardBg: Int
+)
+
+object NativeThemeHelper {
+
+    val PARCHMENT = NativePalette(
+        isDark = false,
+        topBarBg = Color.parseColor("#1A1A1A"),
+        topBarContent = Color.parseColor("#FFFFFF"),
+        topBarMuted = Color.parseColor("#A0A0A0"),
+        canvasBg = Color.parseColor("#F3ECCE"),
+        cardBg = Color.parseColor("#FFF8E7"),
+        railBg = Color.parseColor("#EDE4C8"),
+        quoteBg = Color.parseColor("#F3EBD3"),
+        divider = Color.parseColor("#E5DCB9"),
+        textPrimary = Color.parseColor("#2B251B"),
+        textSecondary = Color.parseColor("#8C826E"),
+        authorGold = Color.parseColor("#C7933E"),
+        accentGold = Color.parseColor("#E5A93C"),
+        stickyRed = Color.parseColor("#C84333"),
+        fabBg = Color.parseColor("#1E1E1E"),
+        fabIcon = Color.parseColor("#E5A93C"),
+        bottomBarBg = Color.parseColor("#F5EED8"),
+        statsCardBg = Color.parseColor("#262626")
+    )
+
+    val AMOLED_DARK = NativePalette(
+        isDark = true,
+        topBarBg = Color.parseColor("#0A0A0A"),
+        topBarContent = Color.parseColor("#F3ECE0"),
+        topBarMuted = Color.parseColor("#8C8C8C"),
+        canvasBg = Color.parseColor("#000000"),
+        cardBg = Color.parseColor("#121212"),
+        railBg = Color.parseColor("#0D0D0D"),
+        quoteBg = Color.parseColor("#1C1B18"),
+        divider = Color.parseColor("#242424"),
+        textPrimary = Color.parseColor("#EAE2D0"),
+        textSecondary = Color.parseColor("#8E8778"),
+        authorGold = Color.parseColor("#E5B153"),
+        accentGold = Color.parseColor("#E5A93C"),
+        stickyRed = Color.parseColor("#E56455"),
+        fabBg = Color.parseColor("#222222"),
+        fabIcon = Color.parseColor("#E5A93C"),
+        bottomBarBg = Color.parseColor("#0D0D0D"),
+        statsCardBg = Color.parseColor("#1B1B1B")
+    )
+
+    fun paletteFor(context: Context, mode: ThemeMode): NativePalette {
+        val useDark = when (mode) {
+            ThemeMode.PARCHMENT -> false
+            ThemeMode.AMOLED_DARK -> true
+            ThemeMode.SYSTEM -> {
+                val nightFlags = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                nightFlags == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+        return if (useDark) AMOLED_DARK else PARCHMENT
+    }
+
+    fun applyHighestRefreshRate(activity: Activity) {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                activity.display
+            } else {
+                @Suppress("DEPRECATION")
+                activity.windowManager.defaultDisplay
+            } ?: return
+            val currentMode = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+            val params = activity.window.attributes
+            params.preferredDisplayModeId = bestMode.modeId
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                params.preferredRefreshRate = bestMode.refreshRate
+            }
+            activity.window.attributes = params
+        }
+    }
+
+    fun styleSystemBars(activity: Activity, palette: NativePalette) {
+        activity.window.statusBarColor = palette.topBarBg
+        activity.window.navigationBarColor = palette.bottomBarBg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = activity.window.insetsController
+            controller?.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+            val navFlag = if (palette.isDark) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            controller?.setSystemBarsAppearance(navFlag, WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        }
+    }
+
+    fun roundedBg(color: Int, radiusDp: Float, context: Context, strokeColor: Int? = null, strokeWidthDp: Float = 0f): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(context, radiusDp).toFloat()
+            if (strokeColor != null && strokeWidthDp > 0f) {
+                setStroke(dp(context, strokeWidthDp), strokeColor)
+            }
+        }
+    }
+
+    fun dp(context: Context, value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
+
+    fun tickHaptic(view: View) {
+        runCatching {
+            val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                HapticFeedbackConstants.TEXT_HANDLE_MOVE
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            view.performHapticFeedback(flag)
+        }
+    }
+
+    fun applyStatusBarTopPadding(view: View) {
+        val baseTop = view.paddingTop
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            v.setPadding(v.paddingLeft, baseTop + top, v.paddingRight, v.paddingBottom)
+            insets
+        }
+    }
+}

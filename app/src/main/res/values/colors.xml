@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nga_top_bar">#1A1A1A</color>
+    <color name="nga_canvas">#F3ECCE</color>
+    <color name="nga_card">#FFF8E7</color>
+    <color name="nga_rail">#EDE4C8</color>
+    <color name="nga_quote">#F3EBD3</color>
+    <color name="nga_divider">#E5DCB9</color>
+    <color name="nga_text_primary">#2B251B</color>
+    <color name="nga_text_secondary">#8C826E</color>
+    <color name="nga_author_gold">#C7933E</color>
+    <color name="nga_accent_gold">#E5A93C</color>
+    <color name="nga_sticky_red">#C84333</color>
+    <color name="nga_fab_bg">#1E1E1E</color>
+    <color name="nga_bottom_bar">#F5EED8</color>
+    <color name="nga_stats_card">#262626</color>
+</resources>

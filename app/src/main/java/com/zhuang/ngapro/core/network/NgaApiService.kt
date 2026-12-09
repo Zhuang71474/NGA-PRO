@@ -1,5 +1,11 @@
 package com.zhuang.ngapro.core.network
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import com.google.gson.stream.JsonReader
 import com.zhuang.ngapro.core.data.model.AttachmentItem
 import com.zhuang.ngapro.core.data.model.CommentItem
 import com.zhuang.ngapro.core.data.model.FloorItem
@@ -10,32 +16,31 @@ import com.zhuang.ngapro.core.data.model.TopicItem
 import com.zhuang.ngapro.core.data.model.TopicListResult
 import com.zhuang.ngapro.core.data.model.UploadAttachmentResult
 import com.zhuang.ngapro.core.data.model.UserProfile
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.StringReader
 import java.net.URLEncoder
 
 class NgaApiService(private val http: NgaHttpClient) {
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-    }
 
     companion object {
         private const val ATTACH_UPLOAD_URL = "https://img8.nga.cn/attach.php?"
         private const val ATTACH_IMAGE_HOST = "https://img.nga.178.com/attachments"
         private val MUTE_BUFF_IDS = setOf("117", "105")
+    }
+
+    /**
+     * Ultra-forgiving NGA JSON parser: stateful sanitizer + Gson lenient JsonReader.
+     */
+    private fun parseLenientObject(raw: String): JsonObject {
+        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
+        val reader = JsonReader(StringReader(cleaned)).apply { isLenient = true }
+        val elem = JsonParser.parseReader(reader)
+        if (!elem.isJsonObject) {
+            throw IllegalStateException("NGA 返回数据格式异常，请稍后重试或切换域名")
+        }
+        return elem.asJsonObject
     }
 
     suspend fun fetchTopicList(
@@ -73,23 +78,20 @@ class NgaApiService(private val http: NgaHttpClient) {
     }
 
     fun parseTopicList(raw: String, page: Int): TopicListResult {
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val data = root["data"]?.jsonObject
-            ?: throw IllegalStateException(extractErrorMessage(root))
+        val root = parseLenientObject(raw)
+        val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
 
-        val forumObj = data["__F"]?.jsonObject
+        val forumObj = data.obj("__F")
         val forumName = forumObj?.str("name") ?: ""
         val forumFid = forumObj?.int("fid") ?: 0
         val totalRows = data.int("__ROWS")
         val serverTime = root.long("time")
 
-        // Parse sub-boards
+        // Parse sub-boards safely
         val subBoards = mutableListOf<SubBoardInfo>()
-        val subForumsElem = forumObj?.get("sub_forums")
-        if (subForumsElem is JsonObject) {
-            subForumsElem.entries.forEach { (key, value) ->
-                val map = value as? JsonObject ?: return@forEach
+        forumObj?.obj("sub_forums")?.entrySet()?.forEach { (key, value) ->
+            runCatching {
+                val map = value.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
                 val idVal = map.int("0")
                 val name = map.str("1")
                 val desc = map.str("2")
@@ -106,48 +108,50 @@ class NgaApiService(private val http: NgaHttpClient) {
             }
         }
 
-        // Parse topics
+        // Parse topics with per-item fault isolation
         val topics = mutableListOf<TopicItem>()
-        val tObj = data["__T"] as? JsonObject
+        val tObj = data.obj("__T")
         if (tObj != null) {
-            val sortedKeys = tObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
+            val sortedKeys = tObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
             for (idx in sortedKeys) {
-                val itemObj = tObj[idx.toString()] as? JsonObject ?: continue
-                val rawAuthor = itemObj.str("author")
-                val isAnony = rawAuthor.startsWith("#anony_") || rawAuthor.startsWith("anony_")
-                val author = if (isAnony) NgaJsonCleaner.decodeAnonymousName(rawAuthor) else rawAuthor
-                val rawSubject = NgaJsonCleaner.unescapeHtmlEntities(itemObj.str("subject"))
-                var tid = itemObj.int("tid")
-                val tpcUrl = itemObj.str("tpcurl")
-                if (tid == 0 && tpcUrl.contains("tid=")) {
-                    tid = Regex("tid=(\\d+)").find(tpcUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                }
-                val parentObj = itemObj["parent"] as? JsonObject
-                val boardName = parentObj?.str("2").orEmpty().ifBlank { forumName }
-                val pObj = itemObj["__P"] as? JsonObject
-                val pid = pObj?.int("pid") ?: 0
-                val replySnippet = pObj?.str("content")?.let { NgaJsonCleaner.unescapeHtmlEntities(it) }.orEmpty()
+                runCatching {
+                    val itemObj = tObj.obj(idx.toString()) ?: return@runCatching
+                    val rawAuthor = itemObj.str("author")
+                    val isAnony = rawAuthor.startsWith("#anony_") || rawAuthor.startsWith("anony_")
+                    val author = if (isAnony) NgaJsonCleaner.decodeAnonymousName(rawAuthor) else rawAuthor
+                    val rawSubject = NgaJsonCleaner.unescapeHtmlEntities(itemObj.str("subject"))
+                    var tid = itemObj.int("tid")
+                    val tpcUrl = itemObj.str("tpcurl")
+                    if (tid == 0 && tpcUrl.contains("tid=")) {
+                        tid = Regex("tid=(\\d+)").find(tpcUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    }
+                    val parentObj = itemObj.obj("parent")
+                    val boardName = parentObj?.str("2").orEmpty().ifBlank { forumName }
+                    val pObj = itemObj.obj("__P")
+                    val pid = pObj?.int("pid") ?: 0
+                    val replySnippet = pObj?.str("content")?.let { NgaJsonCleaner.unescapeHtmlEntities(it) }.orEmpty()
 
-                topics.add(
-                    TopicItem(
-                        tid = tid,
-                        fid = itemObj.int("fid").takeIf { it != 0 } ?: forumFid,
-                        pid = pid,
-                        subject = rawSubject,
-                        author = author.ifBlank { "未知用户" },
-                        authorId = itemObj.int("authorid"),
-                        isAnonymous = isAnony,
-                        replies = itemObj.int("replies"),
-                        postDate = itemObj.long("postdate"),
-                        lastPost = itemObj.long("lastpost"),
-                        lastPoster = itemObj.str("lastposter"),
-                        boardName = boardName,
-                        typeFlags = itemObj.int("type"),
-                        titleFont = itemObj.str("titlefont"),
-                        recommend = itemObj.int("recommend"),
-                        replySnippet = replySnippet
+                    topics.add(
+                        TopicItem(
+                            tid = tid,
+                            fid = itemObj.int("fid").takeIf { it != 0 } ?: forumFid,
+                            pid = pid,
+                            subject = rawSubject,
+                            author = author.ifBlank { "未知用户" },
+                            authorId = itemObj.int("authorid"),
+                            isAnonymous = isAnony,
+                            replies = itemObj.int("replies"),
+                            postDate = itemObj.long("postdate"),
+                            lastPost = itemObj.long("lastpost"),
+                            lastPoster = itemObj.str("lastposter"),
+                            boardName = boardName,
+                            typeFlags = itemObj.int("type"),
+                            titleFont = itemObj.str("titlefont"),
+                            recommend = itemObj.int("recommend"),
+                            replySnippet = replySnippet
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -182,20 +186,28 @@ class NgaApiService(private val http: NgaHttpClient) {
         if (firstTry.isSuccess) {
             firstTry.getOrThrow()
         } else {
-            // Fallback to UTF-8 standard JSON (__output=11) if __output=8 has malformed/truncated payload
+            // Layer 2 fallback: UTF-8 standard JSON (__output=11)
             val url11 = "${http.baseDomain()}/read.php?$params&__output=11"
-            val rawUtf8 = http.getUtf8(url11)
-            parseThreadDetail(rawUtf8, page)
+            val secondTry = runCatching {
+                val rawUtf8 = http.getUtf8(url11)
+                parseThreadDetail(rawUtf8, page)
+            }
+            if (secondTry.isSuccess) {
+                secondTry.getOrThrow()
+            } else {
+                // Layer 3 fallback: lite=js endpoint
+                val urlLite = "${http.baseDomain()}/read.php?$params&lite=js"
+                val rawLite = http.getGbk(urlLite)
+                parseThreadDetail(rawLite, page)
+            }
         }
     }
 
     fun parseThreadDetail(raw: String, page: Int): ThreadDetailResult {
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val data = root["data"]?.jsonObject
-            ?: throw IllegalStateException(extractErrorMessage(root))
+        val root = parseLenientObject(raw)
+        val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
 
-        val tObj = data["__T"] as? JsonObject
+        val tObj = data.obj("__T")
         val tid = tObj?.int("tid") ?: 0
         val fid = tObj?.int("fid") ?: 0
         val subject = NgaJsonCleaner.unescapeHtmlEntities(tObj?.str("subject").orEmpty())
@@ -208,17 +220,19 @@ class NgaApiService(private val http: NgaHttpClient) {
         val totalRows = data.int("__ROWS")
         val rowsPerPage = data.int("__R__ROWS_PAGE").takeIf { it > 0 } ?: 20
         val rowCount = data.int("__R__ROWS")
-        val rObj = data["__R"] as? JsonObject
-        val uObj = data["__U"] as? JsonObject
-        val groupsObj = uObj?.get("__GROUPS") as? JsonObject
+        val rObj = data.obj("__R")
+        val uObj = data.obj("__U")
+        val groupsObj = uObj?.obj("__GROUPS")
 
         val floors = mutableListOf<FloorItem>()
         if (rObj != null) {
-            val keys = rObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
+            val keys = rObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
             for (idx in keys) {
                 if (rowCount > 0 && floors.size >= rowCount) break
-                val row = rObj[idx.toString()] as? JsonObject ?: continue
-                floors.add(parseFloor(row, uObj, groupsObj, tid, fid))
+                runCatching {
+                    val row = rObj.obj(idx.toString()) ?: return@runCatching
+                    floors.add(parseFloor(row, uObj, groupsObj, tid, fid))
+                }
             }
         }
 
@@ -247,19 +261,19 @@ class NgaApiService(private val http: NgaHttpClient) {
         val fid = row.int("fid").takeIf { it != 0 } ?: defaultFid
         val lou = row.int("lou")
         val authorId = row.int("authorid")
-        val userInfo = uObj?.get(authorId.toString()) as? JsonObject
+        val userInfo = uObj?.obj(authorId.toString())
 
         val rawUserName = userInfo?.str("username").orEmpty().ifBlank { row.str("author") }
         val isAnony = rawUserName.startsWith("#anony_") || rawUserName.startsWith("anony_")
         val author = if (isAnony) NgaJsonCleaner.decodeAnonymousName(rawUserName) else rawUserName.ifBlank { "UID:$authorId" }
         val avatar = NgaJsonCleaner.parseAvatarUrl(userInfo?.str("avatar"))
         val memberId = userInfo?.str("memberid").orEmpty()
-        val memberGroup = (groupsObj?.get(memberId) as? JsonObject)?.str("0").orEmpty()
+        val memberGroup = groupsObj?.obj(memberId)?.str("0").orEmpty()
         val rvrc = userInfo?.str("rvrc")?.toFloatOrNull()?.div(10f) ?: 0f
         val postCount = userInfo?.str("postnum").orEmpty()
         val signature = userInfo?.str("signature").orEmpty()
-        val buffsObj = userInfo?.get("buffs") as? JsonObject
-        val isMuted = buffsObj?.keys?.any { it in MUTE_BUFF_IDS } == true
+        val buffsObj = userInfo?.obj("buffs")
+        val isMuted = buffsObj?.keySet()?.any { it in MUTE_BUFF_IDS } == true
 
         val rawContent = row.str("content").ifBlank { row.str("subject") }
         val resolvedContent = NgaJsonCleaner.resolveDiceRolls(rawContent, authorId, tid, pid)
@@ -279,54 +293,54 @@ class NgaApiService(private val http: NgaHttpClient) {
             else -> if (fromClient.isNotBlank()) "other" else ""
         }
 
-        // Attachments
         val attachments = mutableListOf<AttachmentItem>()
-        val attachObj = row["attachs"] as? JsonObject
-        attachObj?.values?.forEach { elem ->
-            val a = elem as? JsonObject ?: return@forEach
-            val attachUrl = a.str("attachurl")
-            if (attachUrl.isNotBlank()) {
-                val full = if (attachUrl.startsWith("http")) attachUrl else "$ATTACH_IMAGE_HOST/$attachUrl"
-                val thumbFlag = a.int("thumb")
-                val thumb = if (thumbFlag == 1 && !full.endsWith(".gif", ignoreCase = true)) {
-                    "$full.medium.jpg"
-                } else full
-                attachments.add(
-                    AttachmentItem(
-                        url = full.replaceFirst("http://", "https://"),
-                        thumbUrl = thumb.replaceFirst("http://", "https://"),
-                        name = a.str("name"),
-                        type = a.str("type").ifBlank { "img" }
+        row.obj("attachs")?.entrySet()?.forEach { (_, elem) ->
+            runCatching {
+                val a = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val attachUrl = a.str("attachurl")
+                if (attachUrl.isNotBlank()) {
+                    val full = if (attachUrl.startsWith("http")) attachUrl else "$ATTACH_IMAGE_HOST/$attachUrl"
+                    val thumbFlag = a.int("thumb")
+                    val thumb = if (thumbFlag == 1 && !full.endsWith(".gif", ignoreCase = true)) {
+                        "$full.medium.jpg"
+                    } else full
+                    attachments.add(
+                        AttachmentItem(
+                            url = full.replaceFirst("http://", "https://"),
+                            thumbUrl = thumb.replaceFirst("http://", "https://"),
+                            name = a.str("name"),
+                            type = a.str("type").ifBlank { "img" }
+                        )
                     )
-                )
+                }
             }
         }
 
-        // Comments (贴条)
         val comments = mutableListOf<CommentItem>()
-        val commentObj = row["comment"] as? JsonObject
+        val commentObj = row.obj("comment")
         if (commentObj != null) {
-            val cKeys = commentObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
+            val cKeys = commentObj.keySet().mapNotNull { it.toIntOrNull() }.sorted()
             for (ck in cKeys) {
-                val cRow = commentObj[ck.toString()] as? JsonObject ?: continue
-                val cAuthorId = cRow.int("authorid")
-                val cUser = uObj?.get(cAuthorId.toString()) as? JsonObject
-                val cNameRaw = cUser?.str("username").orEmpty().ifBlank { "UID:$cAuthorId" }
-                val cName = if (cNameRaw.startsWith("#anony_")) NgaJsonCleaner.decodeAnonymousName(cNameRaw) else cNameRaw
-                comments.add(
-                    CommentItem(
-                        pid = cRow.int("pid"),
-                        author = cName,
-                        authorId = cAuthorId,
-                        avatarUrl = NgaJsonCleaner.parseAvatarUrl(cUser?.str("avatar")),
-                        content = NgaJsonCleaner.unescapeHtmlEntities(cRow.str("content")),
-                        postDate = cRow.str("postdate")
+                runCatching {
+                    val cRow = commentObj.obj(ck.toString()) ?: return@runCatching
+                    val cAuthorId = cRow.int("authorid")
+                    val cUser = uObj?.obj(cAuthorId.toString())
+                    val cNameRaw = cUser?.str("username").orEmpty().ifBlank { "UID:$cAuthorId" }
+                    val cName = if (cNameRaw.startsWith("#anony_")) NgaJsonCleaner.decodeAnonymousName(cNameRaw) else cNameRaw
+                    comments.add(
+                        CommentItem(
+                            pid = cRow.int("pid"),
+                            author = cName,
+                            authorId = cAuthorId,
+                            avatarUrl = NgaJsonCleaner.parseAvatarUrl(cUser?.str("avatar")),
+                            content = NgaJsonCleaner.unescapeHtmlEntities(cRow.str("content")),
+                            postDate = cRow.str("postdate")
+                        )
                     )
-                )
+                }
             }
         }
 
-        // Hot reply PIDs
         val hotReplies = row.str("17")
             .split(",")
             .map { it.trim() }
@@ -373,9 +387,8 @@ class NgaApiService(private val http: NgaHttpClient) {
         if (pid != 0) sb.append("&pid=$pid")
         if (stid != 0) sb.append("&stid=$stid")
         val raw = http.postFormGbk(sb.toString(), "")
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val auth = root["data"]?.jsonObject?.str("auth").orEmpty()
+        val root = parseLenientObject(raw)
+        val auth = root.obj("data")?.str("auth").orEmpty()
         if (auth.isBlank()) throw IllegalStateException("获取发帖授权码失败，请先登录 NGA 账号")
         auth
     }
@@ -407,10 +420,8 @@ class NgaApiService(private val http: NgaHttpClient) {
             .build()
 
         val raw = http.postMultipart(ATTACH_UPLOAD_URL, body)
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val data = root["data"]?.jsonObject
-            ?: throw IllegalStateException(extractErrorMessage(root))
+        val root = parseLenientObject(raw)
+        val data = root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
         UploadAttachmentResult(
             attachments = data.str("attachments"),
             attachmentsCheck = data.str("attachments_check"),
@@ -500,18 +511,16 @@ class NgaApiService(private val http: NgaHttpClient) {
             "value" to if (like) "1" else "-1"
         )
         val raw = http.postFormFieldsGbk("${http.baseDomain()}/nuke.php", fields)
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val msg = root["data"]?.jsonObject?.str("0")
+        val root = parseLenientObject(raw)
+        val msg = root.obj("data")?.str("0")
         if (!msg.isNullOrBlank()) msg else extractErrorMessage(root)
     }
 
     suspend fun addFavorite(tid: Int): Result<String> = runCatching {
         val url = "${http.baseDomain()}/nuke.php?__lib=topic_favor&lite=js&noprefix&__act=topic_favor&action=add&tid=$tid"
         val raw = http.postFormGbk(url, "")
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        root["data"]?.jsonObject?.str("0").takeIf { !it.isNullOrBlank() } ?: "已加入收藏"
+        val root = parseLenientObject(raw)
+        root.obj("data")?.str("0").takeIf { !it.isNullOrBlank() } ?: "已加入收藏"
     }
 
     suspend fun removeFavorite(tid: Int, page: Int = 1): Result<String> = runCatching {
@@ -530,48 +539,43 @@ class NgaApiService(private val http: NgaHttpClient) {
     suspend fun fetchNotifications(): Result<List<NotificationItem>> = runCatching {
         val url = "${http.baseDomain()}/nuke.php?__lib=noti&__output=8&__act=get_all"
         val raw = http.getGbk(url)
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val container = root["data"]?.jsonObject?.get("0")?.jsonObject ?: return@runCatching emptyList()
+        val root = parseLenientObject(raw)
+        val container = root.obj("data")?.obj("0") ?: return@runCatching emptyList()
         val unread = container.int("unread") > 0
         val result = mutableListOf<NotificationItem>()
 
-        container["0"]?.let { arr ->
-            if (arr is kotlinx.serialization.json.JsonArray) {
-                arr.forEach { elem ->
-                    val o = elem as? JsonObject ?: return@forEach
-                    result.add(
-                        NotificationItem(
-                            type = o.int("0"),
-                            fromUid = o.str("1"),
-                            fromUser = o.str("2"),
-                            subject = NgaJsonCleaner.unescapeHtmlEntities(o.str("5")),
-                            tid = o.int("6"),
-                            pid = o.int("7").takeIf { it != 0 } ?: o.int("8"),
-                            timestamp = o.long("9"),
-                            unread = unread
-                        )
+        container.arr("0")?.forEach { elem ->
+            runCatching {
+                val o = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                result.add(
+                    NotificationItem(
+                        type = o.int("0"),
+                        fromUid = o.str("1"),
+                        fromUser = o.str("2"),
+                        subject = NgaJsonCleaner.unescapeHtmlEntities(o.str("5")),
+                        tid = o.int("6"),
+                        pid = o.int("7").takeIf { it != 0 } ?: o.int("8"),
+                        timestamp = o.long("9"),
+                        unread = unread
                     )
-                }
+                )
             }
         }
-        container["1"]?.let { arr ->
-            if (arr is kotlinx.serialization.json.JsonArray) {
-                arr.forEach { elem ->
-                    val o = elem as? JsonObject ?: return@forEach
-                    result.add(
-                        NotificationItem(
-                            type = o.int("0"),
-                            fromUid = o.str("1"),
-                            fromUser = o.str("2"),
-                            subject = "站内私信消息",
-                            tid = 0,
-                            pid = 0,
-                            timestamp = o.long("9"),
-                            unread = unread
-                        )
+        container.arr("1")?.forEach { elem ->
+            runCatching {
+                val o = elem.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                result.add(
+                    NotificationItem(
+                        type = o.int("0"),
+                        fromUid = o.str("1"),
+                        fromUser = o.str("2"),
+                        subject = "站内私信消息",
+                        tid = 0,
+                        pid = 0,
+                        timestamp = o.long("9"),
+                        unread = unread
                     )
-                }
+                )
             }
         }
         result.sortedByDescending { it.timestamp }
@@ -588,10 +592,8 @@ class NgaApiService(private val http: NgaHttpClient) {
             url,
             extraHeaders = mapOf("Referer" to "${http.baseDomain()}/nuke.php?func=ucp&lite=jsx&$query")
         )
-        val cleaned = NgaJsonCleaner.cleanRawJson(raw)
-        val root = json.parseToJsonElement(cleaned).jsonObject
-        val dataObj = root["data"]?.jsonObject?.get("0")?.jsonObject
-            ?: throw IllegalStateException(extractErrorMessage(root))
+        val root = parseLenientObject(raw)
+        val dataObj = root.obj("data")?.obj("0") ?: throw IllegalStateException(extractErrorMessage(root))
         UserProfile(
             uid = dataObj.str("uid").ifBlank { uid },
             username = dataObj.str("username"),
@@ -608,31 +610,40 @@ class NgaApiService(private val http: NgaHttpClient) {
     }
 
     private fun extractErrorMessage(root: JsonObject): String {
-        val err = root["error"] as? JsonObject
-        val errMsg = err?.str("0")
+        val errMsg = root.obj("error")?.str("0")
         if (!errMsg.isNullOrBlank()) return NgaJsonCleaner.unescapeHtmlEntities(errMsg)
-        val dataMsg = root["data"]?.jsonObject?.get("__MESSAGE")
-        if (dataMsg is JsonObject) {
+        val dataMsg = root.obj("data")?.obj("__MESSAGE")
+        if (dataMsg != null) {
             val m = dataMsg.str("1").ifBlank { dataMsg.str("0") }
             if (m.isNotBlank()) return NgaJsonCleaner.unescapeHtmlEntities(m)
         }
         return "加载失败，请检查网络连接或重新登录 NGA"
     }
 
+    private fun JsonObject.obj(key: String): JsonObject? {
+        val el: JsonElement = this.get(key) ?: return null
+        return if (el.isJsonObject) el.asJsonObject else null
+    }
+
+    private fun JsonObject.arr(key: String): JsonArray? {
+        val el: JsonElement = this.get(key) ?: return null
+        return if (el.isJsonArray) el.asJsonArray else null
+    }
+
     private fun JsonObject.str(key: String): String {
-        val el: JsonElement = this[key] ?: return ""
-        return (el as? JsonPrimitive)?.contentOrNull ?: ""
+        val el: JsonElement = this.get(key) ?: return ""
+        return if (el.isJsonPrimitive) (el as JsonPrimitive).asString else ""
     }
 
     private fun JsonObject.int(key: String): Int {
-        val el: JsonElement = this[key] ?: return 0
-        val p = el as? JsonPrimitive ?: return 0
-        return p.intOrNull ?: p.contentOrNull?.toIntOrNull() ?: 0
+        val el: JsonElement = this.get(key) ?: return 0
+        if (!el.isJsonPrimitive) return 0
+        return runCatching { el.asInt }.getOrElse { el.asString.toIntOrNull() ?: 0 }
     }
 
     private fun JsonObject.long(key: String): Long {
-        val el: JsonElement = this[key] ?: return 0L
-        val p = el as? JsonPrimitive ?: return 0L
-        return p.longOrNull ?: p.contentOrNull?.toLongOrNull() ?: 0L
+        val el: JsonElement = this.get(key) ?: return 0L
+        if (!el.isJsonPrimitive) return 0L
+        return runCatching { el.asLong }.getOrElse { el.asString.toLongOrNull() ?: 0L }
     }
 }
