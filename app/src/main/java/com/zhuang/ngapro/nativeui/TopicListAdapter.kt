@@ -68,7 +68,7 @@ class TopicListAdapter(
         val contentBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             val padH = NativeThemeHelper.dp(ctx, 16f)
-            val padV = NativeThemeHelper.dp(ctx, 13f)
+            val padV = NativeThemeHelper.dp(ctx, 14f)
             setPadding(padH, padV, padH, padV)
         }
 
@@ -83,13 +83,15 @@ class TopicListAdapter(
             layoutParams = LinearLayout.LayoutParams(sz, sz)
         }
         val boardName = TextView(ctx).apply {
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
+            textSize = 12.5f
+            typeface = NativeThemeHelper.FONT_MEDIUM
+            includeFontPadding = false
             setPadding(NativeThemeHelper.dp(ctx, 6f), 0, 0, 0)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val timeTop = TextView(ctx).apply {
-            textSize = 12f
+            textSize = 11.5f
+            includeFontPadding = false
         }
         boardRow.addView(boardIcon)
         boardRow.addView(boardName)
@@ -97,24 +99,31 @@ class TopicListAdapter(
 
         val titleTv = TextView(ctx).apply {
             textSize = 16f
+            typeface = NativeThemeHelper.FONT_REGULAR
+            letterSpacing = 0.015f
+            includeFontPadding = false
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(NativeThemeHelper.dp(ctx, 3f).toFloat(), 1.12f)
+            setLineSpacing(NativeThemeHelper.dp(ctx, 4.5f).toFloat(), 1.14f)
         }
 
         val metaRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, NativeThemeHelper.dp(ctx, 9f), 0, 0)
+            setPadding(0, NativeThemeHelper.dp(ctx, 10f), 0, 0)
         }
         val authorTv = TextView(ctx).apply {
             textSize = 12f
+            letterSpacing = 0.01f
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val metaRightTv = TextView(ctx).apply {
             textSize = 12f
+            letterSpacing = 0.01f
+            includeFontPadding = false
             maxLines = 1
         }
         metaRow.addView(authorTv)

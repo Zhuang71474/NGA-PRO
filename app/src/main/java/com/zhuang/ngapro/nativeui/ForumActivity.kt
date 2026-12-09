@@ -75,6 +75,7 @@ class ForumActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NativeThemeHelper.applySnappySlideTransition(this)
         NativeThemeHelper.applyHighestRefreshRate(this)
 
         fid = intent.getIntExtra("fid", -7)

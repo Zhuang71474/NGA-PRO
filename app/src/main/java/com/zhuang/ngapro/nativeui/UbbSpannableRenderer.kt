@@ -147,9 +147,12 @@ object UbbSpannableRenderer {
         onTopicClick: (Int) -> Unit
     ) {
         val ctx = tv.context
+        tv.typeface = NativeThemeHelper.FONT_REGULAR
         tv.textSize = fontSizeSp.toFloat()
+        tv.letterSpacing = 0.022f
+        tv.includeFontPadding = false
         tv.setTextColor(palette.textPrimary)
-        tv.setLineSpacing(NativeThemeHelper.dp(ctx, 4.5f).toFloat(), 1.15f)
+        tv.setLineSpacing(NativeThemeHelper.dp(ctx, 6.5f).toFloat(), 1.16f)
         tv.text = buildSpannable(ctx, block.inlines, palette, fontSizeSp, onLinkClick, onTopicClick)
         val hasClickable = block.inlines.any { it is UbbInline.Link || it is UbbInline.TopicRef }
         if (hasClickable) {

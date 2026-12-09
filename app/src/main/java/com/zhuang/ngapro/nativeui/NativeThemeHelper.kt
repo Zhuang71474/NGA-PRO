@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
@@ -13,6 +14,7 @@ import android.view.ViewGroup
 import android.view.WindowInsetsController
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.ThemeMode
 
 data class NativePalette(
@@ -38,24 +40,27 @@ data class NativePalette(
 
 object NativeThemeHelper {
 
+    val FONT_REGULAR: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    val FONT_MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
     val PARCHMENT = NativePalette(
         isDark = false,
         topBarBg = Color.parseColor("#1A1A1A"),
         topBarContent = Color.parseColor("#FFFFFF"),
         topBarMuted = Color.parseColor("#A0A0A0"),
-        canvasBg = Color.parseColor("#F3ECCE"),
-        cardBg = Color.parseColor("#FFF8E7"),
-        railBg = Color.parseColor("#EDE4C8"),
-        quoteBg = Color.parseColor("#F3EBD3"),
-        divider = Color.parseColor("#E5DCB9"),
-        textPrimary = Color.parseColor("#2B251B"),
-        textSecondary = Color.parseColor("#8C826E"),
-        authorGold = Color.parseColor("#C7933E"),
+        canvasBg = Color.parseColor("#F5EED8"),
+        cardBg = Color.parseColor("#FFF9E8"),
+        railBg = Color.parseColor("#EFE6CC"),
+        quoteBg = Color.parseColor("#F1E8CE"),
+        divider = Color.parseColor("#EAE0C5"),
+        textPrimary = Color.parseColor("#2D2924"),
+        textSecondary = Color.parseColor("#978E7A"),
+        authorGold = Color.parseColor("#C99546"),
         accentGold = Color.parseColor("#E5A93C"),
         stickyRed = Color.parseColor("#C84333"),
-        fabBg = Color.parseColor("#1E1E1E"),
+        fabBg = Color.parseColor("#1B1B1B"),
         fabIcon = Color.parseColor("#E5A93C"),
-        bottomBarBg = Color.parseColor("#F5EED8"),
+        bottomBarBg = Color.parseColor("#F6EFE0"),
         statsCardBg = Color.parseColor("#262626")
     )
 
@@ -205,6 +210,21 @@ object NativeThemeHelper {
             slopField.isAccessible = true
             val currentSlop = slopField.get(rv) as Int
             slopField.set(rv, (currentSlop * factor).toInt())
+        }
+    }
+
+    fun applySnappySlideTransition(activity: Activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            activity.overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_OPEN,
+                R.anim.slide_in_right,
+                R.anim.slide_out_left_parallax
+            )
+            activity.overrideActivityTransition(
+                Activity.OVERRIDE_TRANSITION_CLOSE,
+                R.anim.slide_in_left_parallax,
+                R.anim.slide_out_right
+            )
         }
     }
 

@@ -83,6 +83,7 @@ class ThreadDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NativeThemeHelper.applySnappySlideTransition(this)
         NativeThemeHelper.applyHighestRefreshRate(this)
 
         tid = intent.getIntExtra("tid", 0)
@@ -355,6 +356,11 @@ class ThreadDetailActivity : AppCompatActivity() {
         NativeThemeHelper.applyStatusBarTopPadding(topBar)
         NativeThemeHelper.applyNavigationBarBottomMargin(bottomControlsRow)
 
+        // Frame-0 instant title + warm parchment skeleton (zero blank screen when tapping into a thread!)
+        if (subjectHint.isNotBlank()) {
+            adapter.showLoadingSkeleton(subjectHint)
+        }
+
         lifecycleScope.launch {
             repo.settingsFlow.collect { s ->
                 settings = s
@@ -395,7 +401,7 @@ class ThreadDetailActivity : AppCompatActivity() {
                 val cached = repo.getCachedThreadDetail(tid, page, filterAuthorId)
                 if (cached != null && cached.floors.isNotEmpty()) {
                     applyThreadData(cached, page, append = false, scrollToTop = false)
-                } else {
+                } else if (loadedFloors.isNotEmpty() || subjectHint.isBlank()) {
                     swipe.isRefreshing = true
                 }
             }
@@ -440,7 +446,12 @@ class ThreadDetailActivity : AppCompatActivity() {
             adapter.appendFloors(loadedFloors)
         } else {
             val hots = if (page == 1 && filterAuthorId == 0) r.hotFloors else emptyList()
+            val wasSkeleton = adapter.isShowingSkeleton()
             adapter.submit(title, r.authorId, loadedFloors, hots)
+            if (wasSkeleton) {
+                recycler.alpha = 0.45f
+                recycler.animate().alpha(1f).setDuration(130L).start()
+            }
         }
         pageLabelTv.text = "$currentPage/${r.totalPages.coerceAtLeast(1)}"
         if (scrollToTop) recycler.scrollToPosition(0)
@@ -747,6 +758,7 @@ class ThreadDetailActivity : AppCompatActivity() {
         private var opAuthorId = 0
         private var floors: List<FloorItem> = emptyList()
         private var hotFloors: List<FloorItem> = emptyList()
+        private var showingSkeleton = false
         private var palette = NativeThemeHelper.PARCHMENT
         private var fontSizeSp = 16
         private var showImages = true
@@ -754,17 +766,29 @@ class ThreadDetailActivity : AppCompatActivity() {
         private var domain = "https://bbs.nga.cn"
         private val tempRevealedPids = mutableSetOf<Int>()
 
+        fun isShowingSkeleton(): Boolean = showingSkeleton
+
+        fun showLoadingSkeleton(title: String) {
+            threadTitle = title
+            floors = emptyList()
+            hotFloors = emptyList()
+            showingSkeleton = true
+            notifyDataSetChanged()
+        }
+
         fun submit(title: String, opId: Int, list: List<FloorItem>, hots: List<FloorItem> = emptyList()) {
             threadTitle = title
             opAuthorId = opId
             floors = list.toList()
             hotFloors = hots.toList()
+            showingSkeleton = false
             notifyDataSetChanged()
         }
 
         fun appendFloors(mergedList: List<FloorItem>) {
             val oldSize = floors.size
             floors = mergedList.toList()
+            showingSkeleton = false
             val added = floors.size - oldSize
             if (added > 0 && oldSize > 0) {
                 notifyItemRangeInserted(oldSize + 1, added)
@@ -774,6 +798,9 @@ class ThreadDetailActivity : AppCompatActivity() {
         }
 
         fun updateConfig(p: NativePalette, fontSp: Int, showImg: Boolean, showSig: Boolean, dom: String) {
+            if (palette == p && fontSizeSp == fontSp && showImages == showImg && showSignature == showSig && domain == dom) {
+                return
+            }
             palette = p
             fontSizeSp = fontSp
             showImages = showImg
@@ -808,10 +835,20 @@ class ThreadDetailActivity : AppCompatActivity() {
             super.onBindViewHolder(holder, position, payloads)
         }
 
-        override fun getItemViewType(position: Int): Int = if (position == 0) 0 else 1
-        override fun getItemCount(): Int = if (floors.isEmpty()) 0 else floors.size + 1
+        override fun getItemViewType(position: Int): Int = when {
+            position == 0 -> 0
+            showingSkeleton -> 2
+            else -> 1
+        }
+
+        override fun getItemCount(): Int = when {
+            floors.isNotEmpty() -> floors.size + 1
+            showingSkeleton && threadTitle.isNotBlank() -> 4 // title + 3 warm skeleton cards
+            else -> 0
+        }
 
         class TitleVH(val box: LinearLayout, val titleTv: TextView, val div: View) : RecyclerView.ViewHolder(box)
+        class SkeletonVH(val box: LinearLayout) : RecyclerView.ViewHolder(box)
 
         class FloorVH(
             val wrapper: LinearLayout,
@@ -851,16 +888,69 @@ class ThreadDetailActivity : AppCompatActivity() {
                 }
                 val titleTv = TextView(ctx).apply {
                     textSize = 18.5f
-                    setTypeface(null, Typeface.BOLD)
-                    setLineSpacing(NativeThemeHelper.dp(ctx, 4f).toFloat(), 1.12f)
+                    typeface = NativeThemeHelper.FONT_MEDIUM
+                    letterSpacing = 0.02f
+                    includeFontPadding = false
+                    setLineSpacing(NativeThemeHelper.dp(ctx, 5.5f).toFloat(), 1.14f)
                     val pH = NativeThemeHelper.dp(ctx, 16f)
-                    val pV = NativeThemeHelper.dp(ctx, 14f)
+                    val pV = NativeThemeHelper.dp(ctx, 15f)
                     setPadding(pH, pV, pH, pV)
                 }
                 val div = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 1f)) }
                 box.addView(titleTv)
                 box.addView(div)
                 return TitleVH(box, titleTv, div)
+            }
+            if (viewType == 2) {
+                val skelTint = if (palette.isDark) Color.parseColor("#242424") else Color.parseColor("#EFE5CA")
+                val box = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    val pH = NativeThemeHelper.dp(ctx, 16f)
+                    val pV = NativeThemeHelper.dp(ctx, 14f)
+                    setPadding(pH, pV, pH, pV)
+                }
+                val head = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val av = View(ctx).apply {
+                    val sz = NativeThemeHelper.dp(ctx, 38f)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz)
+                    background = NativeThemeHelper.roundedBg(skelTint, 19f, ctx)
+                }
+                val metaCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = NativeThemeHelper.dp(ctx, 10f)
+                    }
+                }
+                metaCol.addView(View(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 110f), NativeThemeHelper.dp(ctx, 13f))
+                    background = NativeThemeHelper.roundedBg(skelTint, 6f, ctx)
+                })
+                metaCol.addView(View(ctx).apply {
+                    layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 170f), NativeThemeHelper.dp(ctx, 10f)).apply {
+                        topMargin = NativeThemeHelper.dp(ctx, 6f)
+                    }
+                    background = NativeThemeHelper.roundedBg(skelTint, 5f, ctx)
+                })
+                head.addView(av)
+                head.addView(metaCol)
+                box.addView(head)
+
+                listOf(1.0f, 0.92f, 0.65f).forEachIndexed { i, frac ->
+                    box.addView(View(ctx).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            (ctx.resources.displayMetrics.widthPixels * frac * 0.82f).toInt(),
+                            NativeThemeHelper.dp(ctx, 13f)
+                        ).apply {
+                            topMargin = NativeThemeHelper.dp(ctx, if (i == 0) 16f else 9f)
+                        }
+                        background = NativeThemeHelper.roundedBg(skelTint, 6f, ctx)
+                    })
+                }
+                return SkeletonVH(box)
             }
 
             val wrapper = LinearLayout(ctx).apply {
@@ -890,15 +980,22 @@ class ThreadDetailActivity : AppCompatActivity() {
                 }
             }
             val authorTv = TextView(ctx).apply {
-                textSize = 15f
+                textSize = 14.5f
+                typeface = NativeThemeHelper.FONT_MEDIUM
+                letterSpacing = 0.01f
+                includeFontPadding = false
             }
             val metaTv = TextView(ctx).apply {
                 textSize = 11.5f
-                setPadding(0, NativeThemeHelper.dp(ctx, 2f), 0, 0)
+                letterSpacing = 0.01f
+                includeFontPadding = false
+                setPadding(0, NativeThemeHelper.dp(ctx, 3f), 0, 0)
             }
             val extraMetaTv = TextView(ctx).apply {
                 textSize = 10.5f
-                setPadding(0, NativeThemeHelper.dp(ctx, 1.5f), 0, 0)
+                letterSpacing = 0.01f
+                includeFontPadding = false
+                setPadding(0, NativeThemeHelper.dp(ctx, 2.5f), 0, 0)
                 visibility = View.GONE
             }
             nameCol.addView(authorTv)
@@ -1081,6 +1178,15 @@ class ThreadDetailActivity : AppCompatActivity() {
                 h.titleTv.text = threadTitle
                 h.titleTv.setTextColor(palette.textPrimary)
                 h.div.setBackgroundColor(if (palette.isDark) palette.divider else Color.parseColor("#E9DFC4"))
+                return
+            }
+            if (holder is SkeletonVH) {
+                val floorBg = if (palette.isDark) {
+                    if (position % 2 == 1) Color.parseColor("#121212") else Color.parseColor("#181818")
+                } else {
+                    if (position % 2 == 1) Color.parseColor("#FFF9E8") else Color.parseColor("#FAF2DC")
+                }
+                holder.box.setBackgroundColor(floorBg)
                 return
             }
 
