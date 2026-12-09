@@ -1,0 +1,42 @@
+package com.zhuang.ngapro
+
+import com.zhuang.ngapro.core.network.NgaJsonCleaner
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NgaJsonCleanerTest {
+
+    @Test
+    fun cleansNonStandardNgaJson() {
+        val dirty = """window.script_muti_get_var_store={"data":{"subject":+123,"content":007}/*${'$'}js${'$'}*/};"""
+        val cleaned = NgaJsonCleaner.cleanRawJson(dirty)
+        assertTrue(cleaned.contains("\"subject\":\"+123\""))
+        assertTrue(cleaned.contains("\"content\":\"007\""))
+        assertFalse(cleaned.contains("script_muti_get_var_store"))
+        assertFalse(cleaned.endsWith(";"))
+    }
+
+    @Test
+    fun decodesAnonymousAuthorName() {
+        val decoded = NgaJsonCleaner.decodeAnonymousName("#anony_1234567890abcdef1234567890abcdef")
+        assertEquals(6, decoded.length)
+        assertFalse(decoded.startsWith("#anony_"))
+    }
+
+    @Test
+    fun resolvesDiceDeterministically() {
+        val first = NgaJsonCleaner.resolveDiceRolls("Roll: [dice]1d100[/dice]", authorId = 12345, tid = 20000000, pid = 300000000)
+        val second = NgaJsonCleaner.resolveDiceRolls("Roll: [dice]1d100[/dice]", authorId = 12345, tid = 20000000, pid = 300000000)
+        assertEquals(first, second)
+        assertTrue(first.contains("[dice_result]ROLL:1d100 ="))
+    }
+
+    @Test
+    fun parsesEscapedAvatarUrl() {
+        val raw = """{"0":"http:\/\/img.nga.178.com\/avatars\/2024\/a.png","l":1}"""
+        val parsed = NgaJsonCleaner.parseAvatarUrl(raw)
+        assertEquals("https://img.nga.178.com/avatars/2024/a.png", parsed)
+    }
+}
