@@ -23,6 +23,7 @@ class SettingsRepository(private val context: Context) {
         val FONT_SIZE = intPreferencesKey("font_size")
         val SHOW_IMAGES = booleanPreferencesKey("show_images")
         val SHOW_SIGNATURE = booleanPreferencesKey("show_signature")
+        val DEFAULT_START_COMMUNITY = booleanPreferencesKey("default_start_community")
         val AI_BASE_URL = stringPreferencesKey("ai_base_url")
         val AI_API_KEY = stringPreferencesKey("ai_api_key")
         val AI_MODEL = stringPreferencesKey("ai_model")
@@ -40,6 +41,7 @@ class SettingsRepository(private val context: Context) {
             fontSizeSp = p[Keys.FONT_SIZE] ?: 16,
             showImages = p[Keys.SHOW_IMAGES] ?: true,
             showSignature = p[Keys.SHOW_SIGNATURE] ?: false,
+            defaultStartCommunity = p[Keys.DEFAULT_START_COMMUNITY] ?: true,
             aiBaseUrl = p[Keys.AI_BASE_URL] ?: "https://api.deepseek.com/v1",
             aiApiKey = p[Keys.AI_API_KEY] ?: "",
             aiModel = p[Keys.AI_MODEL] ?: "deepseek-chat",
@@ -67,6 +69,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setShowSignature(show: Boolean) {
         context.dataStore.edit { it[Keys.SHOW_SIGNATURE] = show }
+    }
+
+    suspend fun setDefaultStartCommunity(startCommunity: Boolean) {
+        context.dataStore.edit { it[Keys.DEFAULT_START_COMMUNITY] = startCommunity }
     }
 
     suspend fun setAiConfig(baseUrl: String, apiKey: String, model: String) {

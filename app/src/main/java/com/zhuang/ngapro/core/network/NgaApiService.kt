@@ -4,6 +4,10 @@ import com.alibaba.fastjson.JSON
 import com.alibaba.fastjson.JSONArray
 import com.alibaba.fastjson.JSONObject
 import com.zhuang.ngapro.core.data.model.AttachmentItem
+import com.zhuang.ngapro.core.data.model.BoardCategoryJson
+import com.zhuang.ngapro.core.data.model.BoardInfo
+import com.zhuang.ngapro.core.data.model.BoardItemJson
+import com.zhuang.ngapro.core.data.model.BoardSubGroupJson
 import com.zhuang.ngapro.core.data.model.CommentItem
 import com.zhuang.ngapro.core.data.model.FloorItem
 import com.zhuang.ngapro.core.data.model.NotificationItem
@@ -17,6 +21,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class NgaApiService(private val http: NgaHttpClient) {
 
@@ -209,15 +216,40 @@ class NgaApiService(private val http: NgaHttpClient) {
         val rObj = data.obj("__R")
         val uObj = data.obj("__U")
         val groupsObj = uObj?.obj("__GROUPS")
+        val medalsObj = uObj?.obj("__MEDALS")
 
         val floors = mutableListOf<FloorItem>()
+        val extraHotByPid = mutableMapOf<Int, FloorItem>()
         if (rObj != null) {
             val keys = rObj.keys.mapNotNull { it.toIntOrNull() }.sorted()
             for (idx in keys) {
-                if (rowCount > 0 && floors.size >= rowCount) break
                 runCatching {
                     val row = rObj.obj(idx.toString()) ?: return@runCatching
-                    floors.add(parseFloor(row, uObj, groupsObj, tid, fid))
+                    val parsed = parseFloor(row, uObj, groupsObj, medalsObj, tid, fid)
+                    if (rowCount > 0 && floors.size >= rowCount) {
+                        extraHotByPid[parsed.pid] = parsed
+                    } else {
+                        floors.add(parsed)
+                    }
+                }
+            }
+        }
+
+        // Resolve hot replies (神评) from main floor `17` PID list or `__R__HOT`
+        val hotFloors = mutableListOf<FloorItem>()
+        val allByPid = (floors.associateBy { it.pid } + extraHotByPid)
+        val mainHotPids = floors.firstOrNull { it.lou == 0 }?.hotReplyPids.orEmpty()
+        for (pidStr in mainHotPids) {
+            val hotPid = pidStr.toIntOrNull() ?: continue
+            allByPid[hotPid]?.let { if (hotFloors.none { h -> h.pid == it.pid }) hotFloors.add(it) }
+        }
+        val rHotObj = data.obj("__R__HOT")
+        if (rHotObj != null) {
+            rHotObj.keys.mapNotNull { it.toIntOrNull() }.sorted().forEach { idx ->
+                runCatching {
+                    val row = rHotObj.obj(idx.toString()) ?: return@runCatching
+                    val parsed = parseFloor(row, uObj, groupsObj, medalsObj, tid, fid)
+                    if (hotFloors.none { it.pid == parsed.pid }) hotFloors.add(parsed)
                 }
             }
         }
@@ -231,7 +263,8 @@ class NgaApiService(private val http: NgaHttpClient) {
             totalRows = totalRows,
             rowsPerPage = rowsPerPage,
             currentPage = page,
-            floors = floors
+            floors = floors,
+            hotFloors = hotFloors
         )
     }
 
@@ -239,6 +272,7 @@ class NgaApiService(private val http: NgaHttpClient) {
         row: JSONObject,
         uObj: JSONObject?,
         groupsObj: JSONObject?,
+        medalsObj: JSONObject?,
         defaultTid: Int,
         defaultFid: Int
     ): FloorItem {
@@ -257,9 +291,24 @@ class NgaApiService(private val http: NgaHttpClient) {
         val memberGroup = groupsObj?.obj(memberId)?.str("0").orEmpty()
         val rvrc = userInfo?.str("rvrc")?.toFloatOrNull()?.div(10f) ?: 0f
         val postCount = userInfo?.str("postnum").orEmpty()
-        val signature = userInfo?.str("signature").orEmpty()
+        val regDate = formatUnixDate(userInfo?.long("regdate") ?: 0L)
+        val moneyText = formatCopperMoney(userInfo?.long("money") ?: 0L)
+        val ipLocation = row.str("ipLoc").ifBlank {
+            row.str("ip_loc").ifBlank {
+                userInfo?.str("ipLoc").orEmpty().ifBlank {
+                    userInfo?.str("ip_loc").orEmpty().ifBlank { userInfo?.str("loc").orEmpty() }
+                }
+            }
+        }.trim()
+        val honor = cleanHonor(userInfo?.str("honor").orEmpty())
+        val medals = resolveMedals(userInfo?.str("medal").orEmpty(), medalsObj)
+        val signature = NgaJsonCleaner.unescapeHtmlEntities(userInfo?.str("signature").orEmpty())
         val buffsObj = userInfo?.obj("buffs")
-        val isMuted = buffsObj?.keys?.any { it in MUTE_BUFF_IDS } == true
+        val muteTime = userInfo?.long("mute_time") ?: 0L
+        val yz = userInfo?.str("yz").orEmpty()
+        val isMuted = muteTime > (System.currentTimeMillis() / 1000L) ||
+            buffsObj?.keys?.any { it in MUTE_BUFF_IDS } == true
+        val isNuked = yz == "-1" || yz == "-2" || buffsObj?.containsKey("99") == true
 
         val rawContent = row.str("content").ifBlank { row.str("subject") }
         val resolvedContent = NgaJsonCleaner.resolveDiceRolls(rawContent, authorId, tid, pid)
@@ -344,7 +393,13 @@ class NgaApiService(private val http: NgaHttpClient) {
             memberGroup = memberGroup,
             reputation = rvrc,
             postCount = postCount,
+            regDate = regDate,
+            ipLocation = ipLocation,
+            moneyText = moneyText,
+            honor = honor,
+            medals = medals,
             isMuted = isMuted,
+            isNuked = isNuked,
             subject = NgaJsonCleaner.unescapeHtmlEntities(row.str("subject")),
             content = resolvedContent,
             postDate = postDate,
@@ -571,28 +626,193 @@ class NgaApiService(private val http: NgaHttpClient) {
         http.postFormGbk("${http.baseDomain()}/nuke.php?__lib=noti&raw=3&__act=del", "")
     }
 
+    suspend fun fetchOfficialCategories(): Result<List<BoardCategoryJson>> = runCatching {
+        val url = "${http.baseDomain()}/app_api.php?__lib=home&__act=category&__output=8"
+        val raw = http.getGbk(url)
+        parseOfficialCategories(raw)
+    }
+
+    fun parseOfficialCategories(raw: String): List<BoardCategoryJson> {
+        val root = parseObject(raw)
+        val data = root.obj("data") ?: return emptyList()
+        val categories = mutableListOf<BoardCategoryJson>()
+        val catKeys = data.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
+        for (catKey in catKeys) {
+            val catObj = data.obj(catKey) ?: continue
+            val catName = NgaJsonCleaner.unescapeHtmlEntities(catObj.str("name")).ifBlank { catKey }
+            val groupsObj = catObj.obj("groups") ?: continue
+            val subGroups = mutableListOf<BoardSubGroupJson>()
+            val gKeys = groupsObj.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
+            for (gKey in gKeys) {
+                val gObj = groupsObj.obj(gKey) ?: continue
+                val gName = NgaJsonCleaner.unescapeHtmlEntities(gObj.str("name")).ifBlank { catName }
+                val forumsObj = gObj.obj("forums") ?: continue
+                val items = mutableListOf<BoardItemJson>()
+                val fKeys = forumsObj.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }
+                for (fKey in fKeys) {
+                    val fObj = forumsObj.obj(fKey) ?: continue
+                    val fid = fObj.int("fid")
+                    val stid = fObj.int("stid")
+                    val name = NgaJsonCleaner.unescapeHtmlEntities(fObj.str("name"))
+                    if (name.isBlank() || (fid == 0 && stid == 0)) continue
+                    val icon = fObj.int("icon").takeIf { it != 0 } ?: fid
+                    items.add(
+                        BoardItemJson(
+                            fid = fid,
+                            stid = stid,
+                            name = name,
+                            info = NgaJsonCleaner.unescapeHtmlEntities(fObj.str("info")),
+                            icon = icon
+                        )
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    subGroups.add(BoardSubGroupJson(name = gName, content = items))
+                }
+            }
+            if (subGroups.isNotEmpty()) {
+                categories.add(BoardCategoryJson(id = catKey, name = catName, sub = subGroups))
+            }
+        }
+        return categories
+    }
+
+    suspend fun fetchCloudFavoriteBoards(): Result<List<BoardInfo>> = runCatching {
+        val fields = mapOf(
+            "__lib" to "forum_favor2",
+            "__act" to "forum_favor",
+            "action" to "get",
+            "__output" to "8",
+            "raw" to "3"
+        )
+        val raw = http.postFormFieldsGbk("${http.baseDomain()}/nuke.php", fields)
+        parseCloudFavoriteBoards(raw)
+    }
+
+    fun parseCloudFavoriteBoards(raw: String): List<BoardInfo> {
+        val root = parseObject(raw)
+        val data = root.obj("data") ?: return emptyList()
+        val container = data.obj("0") ?: data
+        val boards = mutableListOf<BoardInfo>()
+        val seen = mutableSetOf<String>()
+
+        fun addFromObj(obj: JSONObject) {
+            val fid = obj.int("fid")
+            val stid = obj.int("stid")
+            val name = NgaJsonCleaner.unescapeHtmlEntities(obj.str("name"))
+            if (name.isBlank() || (fid == 0 && stid == 0)) return
+            val info = BoardInfo(
+                fid = fid,
+                stid = stid,
+                name = name,
+                description = NgaJsonCleaner.unescapeHtmlEntities(obj.str("info")),
+                iconId = obj.int("icon").takeIf { it != 0 } ?: fid
+            )
+            if (seen.add(info.uniqueKey)) boards.add(info)
+        }
+
+        val arr = data.arr("0")
+        if (arr != null) {
+            arr.forEach { elem -> (elem as? JSONObject)?.let(::addFromObj) }
+        } else {
+            container.keys.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }.forEach { k ->
+                container.obj(k)?.let(::addFromObj)
+            }
+        }
+        return boards
+    }
+
+    suspend fun modifyCloudFavoriteBoard(fid: Int, stid: Int = 0, add: Boolean): Result<Boolean> = runCatching {
+        val fields = linkedMapOf(
+            "__lib" to "forum_favor2",
+            "__act" to "forum_favor",
+            "action" to if (add) "add" else "del",
+            "__output" to "8",
+            "raw" to "3"
+        )
+        if (stid != 0) {
+            fields["stid"] = stid.toString()
+        } else {
+            fields["fid"] = fid.toString()
+        }
+        val raw = http.postFormFieldsGbk("${http.baseDomain()}/nuke.php", fields)
+        raw.contains("操作成功") || !raw.contains("error")
+    }
+
     suspend fun fetchUserProfile(uid: String): Result<UserProfile> = runCatching {
         val query = "uid=$uid"
-        val url = "${http.baseDomain()}/nuke.php?__lib=ucp&__act=get&lite=js&noprefix&$query"
+        val url = "${http.baseDomain()}/nuke.php?__lib=ucp&__act=get&__output=8&$query"
         val raw = http.getGbk(
             url,
-            extraHeaders = mapOf("Referer" to "${http.baseDomain()}/nuke.php?func=ucp&lite=jsx&$query")
+            extraHeaders = mapOf("Referer" to "${http.baseDomain()}/nuke.php?func=ucp&$query")
         )
         val root = parseObject(raw)
-        val dataObj = root.obj("data")?.obj("0") ?: throw IllegalStateException(extractErrorMessage(root))
+        val dataObj = root.obj("data")?.obj("0") ?: root.obj("data") ?: throw IllegalStateException(extractErrorMessage(root))
+        val moneyRaw = dataObj.long("money")
+        val yz = dataObj.str("yz")
+        val muteTime = dataObj.long("mute_time")
+        val nowSec = System.currentTimeMillis() / 1000L
         UserProfile(
             uid = dataObj.str("uid").ifBlank { uid },
             username = dataObj.str("username"),
             avatarUrl = NgaJsonCleaner.parseAvatarUrl(dataObj.str("avatar")),
             group = dataObj.str("group"),
-            fame = dataObj.str("fame").ifBlank { "0" },
-            postCount = dataObj.str("posts").ifBlank { "0" },
-            money = dataObj.str("money").ifBlank { "0" },
-            registerDate = dataObj.long("regdate").takeIf { it > 0 }?.let {
-                NgaJsonCleaner.formatRelativeTime(it)
-            }.orEmpty(),
-            signature = NgaJsonCleaner.unescapeHtmlEntities(dataObj.str("sign"))
+            fame = dataObj.str("fame").ifBlank {
+                val r = dataObj.str("rvrc").toFloatOrNull()
+                if (r != null) (r / 10f).toString().removeSuffix(".0") else "0"
+            },
+            postCount = dataObj.str("posts").ifBlank { dataObj.str("postnum").ifBlank { "0" } },
+            money = moneyRaw.toString(),
+            moneyText = formatCopperMoney(moneyRaw),
+            registerDate = formatUnixDate(dataObj.long("regdate")),
+            lastVisitDate = dataObj.long("lastvisit").takeIf { it > 0 }?.let { NgaJsonCleaner.formatRelativeTime(it) }.orEmpty(),
+            ipLocation = dataObj.str("ipLoc").ifBlank { dataObj.str("ip_loc").ifBlank { dataObj.str("loc") } }.trim(),
+            honor = cleanHonor(dataObj.str("honor").ifBlank { dataObj.str("title") }),
+            followCount = dataObj.int("follow_num"),
+            followerCount = dataObj.int("follow_by_num"),
+            signature = NgaJsonCleaner.unescapeHtmlEntities(dataObj.str("sign").ifBlank { dataObj.str("signature") }),
+            isMuted = muteTime > nowSec,
+            isNuked = yz == "-1" || yz == "-2"
         )
+    }
+
+    private fun formatUnixDate(sec: Long): String {
+        if (sec <= 0L) return ""
+        return runCatching {
+            SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(sec * 1000L))
+        }.getOrDefault("")
+    }
+
+    private fun formatCopperMoney(copper: Long): String {
+        if (copper <= 0L) return ""
+        val gold = copper / 10000L
+        val silver = (copper % 10000L) / 100L
+        val c = copper % 100L
+        return buildString {
+            if (gold > 0) append("${gold}金")
+            if (silver > 0) append("${silver}银")
+            if (c > 0 || isEmpty()) append("${c}铜")
+        }
+    }
+
+    private fun cleanHonor(raw: String): String {
+        val unescaped = NgaJsonCleaner.unescapeHtmlEntities(raw).trim()
+        if (unescaped.isBlank()) return ""
+        // NGA honor field often starts with a leading space + expiry timestamp (e.g. " 1799999999 称号")
+        return unescaped.replace(Regex("^\\d{6,12}\\s+"), "").trim()
+    }
+
+    private fun resolveMedals(rawIds: String, medalsObj: JSONObject?): List<String> {
+        if (rawIds.isBlank() || medalsObj == null) return emptyList()
+        return rawIds.split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .mapNotNull { id ->
+                val entry = medalsObj.obj(id) ?: return@mapNotNull null
+                NgaJsonCleaner.unescapeHtmlEntities(entry.str("1").ifBlank { entry.str("2") }).takeIf { it.isNotBlank() }
+            }
+            .distinct()
+            .take(6)
     }
 
     private fun extractErrorMessage(root: JSONObject): String {

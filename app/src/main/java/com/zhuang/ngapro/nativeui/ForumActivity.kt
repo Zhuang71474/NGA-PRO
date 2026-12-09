@@ -225,15 +225,26 @@ class ForumActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val searchBtn = ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_search)
+            setImageResource(R.drawable.ic_nga_search)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ForumActivity, 44f), ViewGroup.LayoutParams.MATCH_PARENT)
             setOnClickListener { showSearchDialog() }
         }
+        val moreBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_nga_more_dots)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(this@ForumActivity, 44f), ViewGroup.LayoutParams.MATCH_PARENT)
+            setOnClickListener {
+                NativeThemeHelper.tickHaptic(it)
+                refreshCurrentPage(scrollToTop = true)
+            }
+        }
         toolbarRow.addView(backBtn)
         toolbarRow.addView(collapsedTitleTv)
         toolbarRow.addView(searchBtn)
+        toolbarRow.addView(moreBtn)
         toolbar.addView(toolbarRow)
 
         collapsing.addView(bannerBox)
@@ -302,7 +313,7 @@ class ForumActivity : AppCompatActivity() {
         }
         val refreshFab = FloatingActionButton(this).apply {
             size = FloatingActionButton.SIZE_NORMAL
-            setImageResource(android.R.drawable.ic_popup_sync)
+            setImageResource(R.drawable.ic_nga_refresh)
             imageTintList = ColorStateList.valueOf(palette.fabIcon)
             backgroundTintList = ColorStateList.valueOf(palette.fabBg)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

@@ -36,6 +36,7 @@ import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.AppSettings
 import com.zhuang.ngapro.core.data.model.FloorItem
 import com.zhuang.ngapro.core.data.model.ThreadDetailResult
+import com.zhuang.ngapro.core.ubb.UbbBlock
 import com.zhuang.ngapro.core.ubb.UbbParser
 import kotlinx.coroutines.launch
 
@@ -62,7 +63,8 @@ class ThreadDetailActivity : AppCompatActivity() {
     private var loadedFloors: MutableList<FloorItem> = mutableListOf()
     private var currentPage = 1
     private var highestLoadedPage = 1
-    private var onlyOp = false
+    private var filterAuthorId = 0
+    private var filterAuthorLabel = ""
     private var isAppending = false
     private var settings = AppSettings()
     private var palette = NativeThemeHelper.PARCHMENT
@@ -125,7 +127,16 @@ class ThreadDetailActivity : AppCompatActivity() {
             setPadding(NativeThemeHelper.dp(this@ThreadDetailActivity, 11f), NativeThemeHelper.dp(this@ThreadDetailActivity, 5f), NativeThemeHelper.dp(this@ThreadDetailActivity, 11f), NativeThemeHelper.dp(this@ThreadDetailActivity, 5f))
             setOnClickListener {
                 NativeThemeHelper.tickHaptic(it)
-                onlyOp = !onlyOp
+                if (filterAuthorId != 0) {
+                    filterAuthorId = 0
+                    filterAuthorLabel = ""
+                } else {
+                    val opId = detail?.authorId ?: 0
+                    if (opId > 0) {
+                        filterAuthorId = opId
+                        filterAuthorLabel = "楼主"
+                    }
+                }
                 updateOpPillStyle()
                 loadPage(1, append = false)
             }
@@ -225,6 +236,17 @@ class ThreadDetailActivity : AppCompatActivity() {
                     repo.blockUser(floor.authorId.toString(), floor.author)
                     Toast.makeText(this@ThreadDetailActivity, "已屏蔽 ${floor.author}", Toast.LENGTH_SHORT).show()
                     loadPage(currentPage, append = false)
+                }
+            },
+            onAuthorClick = { floor ->
+                showAuthorProfileDialog(floor)
+            },
+            onHotReplyClick = { hotFloor ->
+                val idx = loadedFloors.indexOfFirst { it.pid == hotFloor.pid }
+                if (idx >= 0) {
+                    recycler.smoothScrollToPosition(idx + 1)
+                } else {
+                    showAuthorProfileDialog(hotFloor)
                 }
             }
         )
@@ -337,7 +359,7 @@ class ThreadDetailActivity : AppCompatActivity() {
                 root.setBackgroundColor(palette.canvasBg)
                 topBar.setBackgroundColor(palette.topBarBg)
                 emptyTv.setTextColor(palette.textSecondary)
-                adapter.updateConfig(palette, s.fontSizeSp, s.showImages, s.domain)
+                adapter.updateConfig(palette, s.fontSizeSp, s.showImages, s.showSignature, s.domain)
             }
         }
 
@@ -345,17 +367,22 @@ class ThreadDetailActivity : AppCompatActivity() {
     }
 
     private fun updateOpPillStyle() {
-        opPill.setTextColor(if (onlyOp) Color.parseColor("#1A1A1A") else Color.parseColor("#E0D5C5"))
+        val filtering = filterAuthorId != 0
+        opPill.text = if (filtering) {
+            if (filterAuthorLabel == "楼主") "楼主 ✓" else "只看:${filterAuthorLabel.take(4)} ×"
+        } else {
+            "楼主"
+        }
+        opPill.setTextColor(if (filtering) Color.parseColor("#1A1A1A") else Color.parseColor("#E3D9CB"))
         opPill.background = NativeThemeHelper.roundedBg(
-            if (onlyOp) palette.accentGold else Color.parseColor("#423A32"),
-            6f,
+            if (filtering) palette.accentGold else Color.parseColor("#463E37"),
+            5f,
             this
         )
     }
 
     private fun loadPage(page: Int, append: Boolean, pull: Boolean = false) {
         val repo = (application as NgaProApp).repository
-        val filterAuthorId = if (onlyOp) detail?.authorId ?: 0 else 0
 
         lifecycleScope.launch {
             if (append) {
@@ -408,10 +435,168 @@ class ThreadDetailActivity : AppCompatActivity() {
         if (append) {
             adapter.appendFloors(loadedFloors)
         } else {
-            adapter.submit(title, r.authorId, loadedFloors)
+            val hots = if (page == 1 && filterAuthorId == 0) r.hotFloors else emptyList()
+            adapter.submit(title, r.authorId, loadedFloors, hots)
         }
         pageLabelTv.text = "$currentPage/${r.totalPages.coerceAtLeast(1)}"
         if (scrollToTop) recycler.scrollToPosition(0)
+    }
+
+    private fun showAuthorProfileDialog(floor: FloorItem) {
+        val ctx = this
+        val repo = (application as NgaProApp).repository
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = NativeThemeHelper.dp(ctx, 18f)
+            setPadding(pad, NativeThemeHelper.dp(ctx, 14f), pad, NativeThemeHelper.dp(ctx, 6f))
+        }
+
+        val headerRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val avSz = NativeThemeHelper.dp(ctx, 52f)
+        val avIv = ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(avSz, avSz)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        if (floor.avatarUrl.isNotBlank()) {
+            Glide.with(avIv)
+                .load(floor.avatarUrl)
+                .placeholder(R.drawable.ic_nga_default_avatar)
+                .error(R.drawable.ic_nga_default_avatar)
+                .transform(CircleCrop())
+                .into(avIv)
+        } else {
+            avIv.setImageResource(R.drawable.ic_nga_default_avatar)
+        }
+
+        val titleCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = NativeThemeHelper.dp(ctx, 12f)
+            }
+        }
+        val nameTv = TextView(ctx).apply {
+            text = floor.author + if (floor.isAnonymous) "（匿名）" else ""
+            textSize = 16.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+        }
+        val statusText = when {
+            floor.isNuked -> "状态：已封禁 / NUKE"
+            floor.isMuted -> "状态：禁言中"
+            floor.isAnonymous -> "状态：匿名发帖"
+            else -> "状态：正常"
+        }
+        val uidTv = TextView(ctx).apply {
+            text = if (floor.authorId > 0) "UID: ${floor.authorId}  ·  $statusText" else statusText
+            textSize = 12.5f
+            setTextColor(if (floor.isMuted || floor.isNuked) palette.stickyRed else palette.textSecondary)
+            setPadding(0, NativeThemeHelper.dp(ctx, 3f), 0, 0)
+        }
+        titleCol.addView(nameTv)
+        titleCol.addView(uidTv)
+        headerRow.addView(avIv)
+        headerRow.addView(titleCol)
+        container.addView(headerRow)
+
+        val infoTv = TextView(ctx).apply {
+            textSize = 13.5f
+            setTextColor(palette.textPrimary)
+            setLineSpacing(NativeThemeHelper.dp(ctx, 4f).toFloat(), 1.15f)
+            setPadding(0, NativeThemeHelper.dp(ctx, 12f), 0, NativeThemeHelper.dp(ctx, 6f))
+        }
+
+        fun buildProfileBody(
+            group: String,
+            rep: String,
+            posts: String,
+            reg: String,
+            money: String,
+            ip: String,
+            honor: String,
+            medals: List<String>,
+            sig: String,
+            extraOnline: String = ""
+        ): String = buildString {
+            appendLine("级别：${group.ifBlank { "未知" }}　　威望：${rep.ifBlank { "0" }}")
+            appendLine("发帖：${posts.ifBlank { "未知" }}　　注册：${reg.ifBlank { "未知" }}")
+            if (money.isNotBlank() || ip.isNotBlank()) {
+                appendLine(
+                    listOfNotNull(
+                        money.takeIf { it.isNotBlank() }?.let { "财富：$it" },
+                        ip.takeIf { it.isNotBlank() }?.let { "IP属地：$it" }
+                    ).joinToString("　　")
+                )
+            }
+            if (honor.isNotBlank()) appendLine("头衔：$honor")
+            if (medals.isNotEmpty()) appendLine("徽章：${medals.joinToString(" / ")}")
+            if (extraOnline.isNotBlank()) appendLine(extraOnline)
+            if (sig.isNotBlank()) {
+                appendLine()
+                append("签名：${sig.take(180)}")
+            }
+        }.trim()
+
+        val initialRep = floor.reputation.toString().removeSuffix(".0")
+        infoTv.text = buildProfileBody(
+            group = floor.memberGroup,
+            rep = initialRep,
+            posts = floor.postCount,
+            reg = floor.regDate,
+            money = floor.moneyText,
+            ip = floor.ipLocation,
+            honor = floor.honor,
+            medals = floor.medals,
+            sig = floor.signature
+        )
+        container.addView(infoTv)
+
+        val dlgBuilder = AlertDialog.Builder(ctx)
+            .setView(container)
+            .setNegativeButton("关闭", null)
+
+        if (floor.authorId > 0 && !floor.isAnonymous) {
+            dlgBuilder.setPositiveButton("只看TA在本帖") { _, _ ->
+                filterAuthorId = floor.authorId
+                filterAuthorLabel = floor.author
+                updateOpPillStyle()
+                loadPage(1, append = false)
+            }
+            dlgBuilder.setNeutralButton("复制UID / 屏蔽") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("nga_uid", floor.authorId.toString()))
+                Toast.makeText(ctx, "已复制 UID: ${floor.authorId}（长按或点加号可屏蔽）", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val dlg = dlgBuilder.create()
+        dlg.show()
+
+        // Fetch full online profile (followers / following / last visit / full signature / IP)
+        if (floor.authorId > 0 && !floor.isAnonymous) {
+            lifecycleScope.launch {
+                val online = repo.fetchUserProfile(floor.authorId.toString()).getOrNull() ?: return@launch
+                if (isFinishing || isDestroyed || !dlg.isShowing) return@launch
+                val extra = listOfNotNull(
+                    if (online.followCount > 0 || online.followerCount > 0) "关注：${online.followCount}　　粉丝：${online.followerCount}" else null,
+                    online.lastVisitDate.takeIf { it.isNotBlank() }?.let { "最近活跃：$it" }
+                ).joinToString("\n")
+                infoTv.text = buildProfileBody(
+                    group = online.group.ifBlank { floor.memberGroup },
+                    rep = online.fame.ifBlank { initialRep },
+                    posts = online.postCount.ifBlank { floor.postCount },
+                    reg = online.registerDate.ifBlank { floor.regDate },
+                    money = online.moneyText.ifBlank { floor.moneyText },
+                    ip = online.ipLocation.ifBlank { floor.ipLocation },
+                    honor = online.honor.ifBlank { floor.honor },
+                    medals = floor.medals,
+                    sig = online.signature.ifBlank { floor.signature },
+                    extraOnline = extra
+                )
+            }
+        }
     }
 
     private fun showJumpPageDialog() {
@@ -515,22 +700,27 @@ class ThreadDetailActivity : AppCompatActivity() {
         private val onVote: (FloorItem, Boolean) -> Unit,
         private val onQuote: (FloorItem) -> Unit,
         private val onComment: (FloorItem) -> Unit,
-        private val onBlock: (FloorItem) -> Unit
+        private val onBlock: (FloorItem) -> Unit,
+        private val onAuthorClick: (FloorItem) -> Unit,
+        private val onHotReplyClick: (FloorItem) -> Unit
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
         private var threadTitle = ""
         private var opAuthorId = 0
         private var floors: List<FloorItem> = emptyList()
+        private var hotFloors: List<FloorItem> = emptyList()
         private var palette = NativeThemeHelper.PARCHMENT
         private var fontSizeSp = 16
         private var showImages = true
+        private var showSignature = false
         private var domain = "https://bbs.nga.cn"
         private val tempRevealedPids = mutableSetOf<Int>()
 
-        fun submit(title: String, opId: Int, list: List<FloorItem>) {
+        fun submit(title: String, opId: Int, list: List<FloorItem>, hots: List<FloorItem> = emptyList()) {
             threadTitle = title
             opAuthorId = opId
             floors = list.toList()
+            hotFloors = hots.toList()
             notifyDataSetChanged()
         }
 
@@ -545,10 +735,11 @@ class ThreadDetailActivity : AppCompatActivity() {
             }
         }
 
-        fun updateConfig(p: NativePalette, fontSp: Int, showImg: Boolean, dom: String) {
+        fun updateConfig(p: NativePalette, fontSp: Int, showImg: Boolean, showSig: Boolean, dom: String) {
             palette = p
             fontSizeSp = fontSp
             showImages = showImg
+            showSignature = showSig
             domain = dom
             notifyDataSetChanged()
         }
@@ -561,14 +752,17 @@ class ThreadDetailActivity : AppCompatActivity() {
         class FloorVH(
             val wrapper: LinearLayout,
             val card: LinearLayout,
+            val headerRow: LinearLayout,
             val avatarIv: ImageView,
             val authorTv: TextView,
             val metaTv: TextView,
+            val extraMetaTv: TextView,
             val louTv: TextView,
             val headerDiv: View,
             val bodyBox: LinearLayout,
             val attachBox: LinearLayout,
             val commentBox: LinearLayout,
+            val signatureTv: TextView,
             val timeTv: TextView,
             val clientIv: ImageView,
             val div: View,
@@ -580,6 +774,7 @@ class ThreadDetailActivity : AppCompatActivity() {
             val dislikeCountTv: TextView,
             val replyBtn: ImageView,
             val moreBtn: ImageView,
+            val hotBox: LinearLayout,
             val outerDiv: View
         ) : RecyclerView.ViewHolder(wrapper)
 
@@ -637,8 +832,14 @@ class ThreadDetailActivity : AppCompatActivity() {
                 textSize = 11.5f
                 setPadding(0, NativeThemeHelper.dp(ctx, 2f), 0, 0)
             }
+            val extraMetaTv = TextView(ctx).apply {
+                textSize = 10.5f
+                setPadding(0, NativeThemeHelper.dp(ctx, 1.5f), 0, 0)
+                visibility = View.GONE
+            }
             nameCol.addView(authorTv)
             nameCol.addView(metaTv)
+            nameCol.addView(extraMetaTv)
 
             val louTv = TextView(ctx).apply {
                 textSize = 12.5f
@@ -670,6 +871,12 @@ class ThreadDetailActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     setMargins(bodyPadH, NativeThemeHelper.dp(ctx, 8f), bodyPadH, 0)
                 }
+            }
+
+            val signatureTv = TextView(ctx).apply {
+                textSize = 11.5f
+                visibility = View.GONE
+                setPadding(bodyPadH, NativeThemeHelper.dp(ctx, 6f), bodyPadH, NativeThemeHelper.dp(ctx, 2f))
             }
 
             // Timestamp + device icon row
@@ -773,21 +980,32 @@ class ThreadDetailActivity : AppCompatActivity() {
             card.addView(bodyBox)
             card.addView(attachBox)
             card.addView(commentBox)
+            card.addView(signatureTv)
             card.addView(timeRow)
             card.addView(div)
             card.addView(footerRow)
+
+            // Hot replies (神评) box shown directly below 0楼 when present
+            val hotBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                val pH = NativeThemeHelper.dp(ctx, 14f)
+                val pV = NativeThemeHelper.dp(ctx, 10f)
+                setPadding(pH, pV, pH, pV)
+            }
 
             val outerDiv = View(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 1f))
             }
 
             wrapper.addView(card)
+            wrapper.addView(hotBox)
             wrapper.addView(outerDiv)
             return FloorVH(
-                wrapper, card, avatarIv, authorTv, metaTv, louTv, headerDiv,
-                bodyBox, attachBox, commentBox, timeTv, clientIv, div,
+                wrapper, card, headerRow, avatarIv, authorTv, metaTv, extraMetaTv, louTv, headerDiv,
+                bodyBox, attachBox, commentBox, signatureTv, timeTv, clientIv, div,
                 likeWrap, likeIv, likeCountTv, dislikeWrap, dislikeIv, dislikeCountTv,
-                replyBtn, moreBtn, outerDiv
+                replyBtn, moreBtn, hotBox, outerDiv
             )
         }
 
@@ -829,11 +1047,15 @@ class ThreadDetailActivity : AppCompatActivity() {
                 h.authorTv.setTextColor(palette.textSecondary)
                 h.metaTv.text = "点击临时展开查看"
                 h.metaTv.setTextColor(palette.authorGold)
+                h.extraMetaTv.visibility = View.GONE
                 h.louTv.text = ""
                 h.louTv.background = null
+                h.headerRow.setOnClickListener(null)
                 h.bodyBox.removeAllViews()
                 h.attachBox.visibility = View.GONE
                 h.commentBox.visibility = View.GONE
+                h.signatureTv.visibility = View.GONE
+                h.hotBox.visibility = View.GONE
                 h.timeTv.text = ""
                 h.clientIv.visibility = View.GONE
                 h.card.setOnClickListener {
@@ -843,6 +1065,10 @@ class ThreadDetailActivity : AppCompatActivity() {
                 return
             }
             h.card.setOnClickListener(null)
+            h.headerRow.setOnClickListener {
+                NativeThemeHelper.tickHaptic(it)
+                onAuthorClick(floor)
+            }
 
             h.avatarIv.background = null
             if (floor.avatarUrl.isNotBlank()) {
@@ -857,19 +1083,39 @@ class ThreadDetailActivity : AppCompatActivity() {
                 h.avatarIv.setImageResource(R.drawable.ic_nga_default_avatar)
             }
 
-            val opSuffix = if (floor.authorId == opAuthorId && floor.lou > 0) "  [楼主]" else ""
-            val muteSuffix = if (floor.isMuted) "  (禁言)" else ""
-            h.authorTv.text = "${floor.author}$opSuffix$muteSuffix"
+            val badges = buildString {
+                if (floor.authorId == opAuthorId && floor.lou > 0) append("  [楼主]")
+                if (floor.isAnonymous) append("  [匿名]")
+                if (floor.isNuked) append("  [NUKE]")
+                else if (floor.isMuted) append("  [禁言]")
+                if (floor.honor.isNotBlank()) append("  「${floor.honor.take(12)}」")
+            }
+            h.authorTv.text = "${floor.author}$badges"
             h.authorTv.setTextColor(if (palette.isDark) palette.accentGold else Color.parseColor("#CFA060"))
 
             val repDisplay = floor.reputation.toString().removeSuffix(".0")
             val metaText = buildString {
-                if (floor.memberGroup.isNotBlank()) append("级别:${floor.memberGroup} ")
-                if (repDisplay.isNotBlank()) append("威望:$repDisplay ")
+                if (floor.memberGroup.isNotBlank()) append("级别:${floor.memberGroup}  ")
+                if (repDisplay.isNotBlank()) append("威望:$repDisplay  ")
                 if (floor.postCount.isNotBlank()) append("发帖:${floor.postCount}")
             }.trim()
             h.metaTv.text = metaText
             h.metaTv.setTextColor(if (palette.isDark) palette.textSecondary else Color.parseColor("#9B927D"))
+
+            // Rich replier account metadata strip (UID / 注册日期 / 财富 / IP属地 / 徽章)
+            val extraParts = mutableListOf<String>()
+            if (floor.authorId > 0 && !floor.isAnonymous) extraParts.add("UID:${floor.authorId}")
+            if (floor.regDate.isNotBlank()) extraParts.add("注册:${floor.regDate}")
+            if (floor.moneyText.isNotBlank()) extraParts.add(floor.moneyText)
+            if (floor.ipLocation.isNotBlank()) extraParts.add("IP:${floor.ipLocation}")
+            if (floor.medals.isNotEmpty()) extraParts.add("徽章:${floor.medals.take(2).joinToString("/")}")
+            if (extraParts.isNotEmpty()) {
+                h.extraMetaTv.visibility = View.VISIBLE
+                h.extraMetaTv.text = extraParts.joinToString(" · ")
+                h.extraMetaTv.setTextColor(if (palette.isDark) Color.parseColor("#7A7A7A") else Color.parseColor("#ABA18A"))
+            } else {
+                h.extraMetaTv.visibility = View.GONE
+            }
 
             if (floor.lou == 0) {
                 h.louTv.text = "楼主"
@@ -901,13 +1147,21 @@ class ThreadDetailActivity : AppCompatActivity() {
                 onTopicClick = onTopicClick
             )
 
-            // Extra attachments
+            // Extra attachments (use compact grid when >= 2 images)
             val inlineSet = UbbParser.extractImageUrls(blocks).toSet()
             val extraAtt = floor.attachments.filter { it.url !in inlineSet }
             h.attachBox.removeAllViews()
             if (extraAtt.isNotEmpty() && showImages) {
                 h.attachBox.visibility = View.VISIBLE
-                extraAtt.forEach { att ->
+                if (extraAtt.size >= 2) {
+                    val imgBlocks = extraAtt.map { UbbBlock.Image(url = it.url, thumbUrl = it.thumbUrl) }
+                    h.attachBox.addView(
+                        UbbSpannableRenderer.buildImageGridView(ctx, imgBlocks, palette) { url ->
+                            onImageClick(url, allImages)
+                        }
+                    )
+                } else {
+                    val att = extraAtt.first()
                     val iv = ImageView(ctx).apply {
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -924,6 +1178,23 @@ class ThreadDetailActivity : AppCompatActivity() {
                 }
             } else {
                 h.attachBox.visibility = View.GONE
+            }
+
+            // Optional user signature
+            if (showSignature && floor.signature.isNotBlank()) {
+                val plainSig = floor.signature
+                    .replace(Regex("\\[[^\\]]+]"), "")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .trim()
+                if (plainSig.isNotBlank()) {
+                    h.signatureTv.visibility = View.VISIBLE
+                    h.signatureTv.text = "—— ${plainSig.take(120)}"
+                    h.signatureTv.setTextColor(if (palette.isDark) Color.parseColor("#777777") else Color.parseColor("#A59C87"))
+                } else {
+                    h.signatureTv.visibility = View.GONE
+                }
+            } else {
+                h.signatureTv.visibility = View.GONE
             }
 
             // Comments / 贴条
@@ -987,21 +1258,76 @@ class ThreadDetailActivity : AppCompatActivity() {
                 onQuote(floor)
             }
 
+            // Hot replies (神评) highlight section directly below 0楼
+            h.hotBox.removeAllViews()
+            if (floor.lou == 0 && hotFloors.isNotEmpty()) {
+                h.hotBox.visibility = View.VISIBLE
+                val hotBg = if (palette.isDark) Color.parseColor("#1C1810") else Color.parseColor("#F5EBD0")
+                h.hotBox.setBackgroundColor(hotBg)
+                h.hotBox.addView(TextView(ctx).apply {
+                    text = "热门回复（${hotFloors.size}）"
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(if (palette.isDark) palette.accentGold else Color.parseColor("#B87A1D"))
+                    setPadding(0, 0, 0, NativeThemeHelper.dp(ctx, 6f))
+                })
+                hotFloors.take(3).forEach { hf ->
+                    val snippet = hf.content
+                        .replace(Regex("\\[quote].*?\\[/quote]", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+                        .replace(Regex("\\[[^\\]]+]"), " ")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                        .take(90)
+                    val cardBg = if (palette.isDark) Color.parseColor("#242016") else Color.parseColor("#FFF9E8")
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = NativeThemeHelper.roundedBg(cardBg, 8f, ctx, outerBorder, 0.7f)
+                        val p = NativeThemeHelper.dp(ctx, 10f)
+                        setPadding(p, p, p, p)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = NativeThemeHelper.dp(ctx, 6f)
+                        }
+                        NativeThemeHelper.applyRipple(this)
+                        setOnClickListener { onHotReplyClick(hf) }
+                    }
+                    row.addView(TextView(ctx).apply {
+                        val scoreTag = if (hf.score > 0) "  ·  赞 ${hf.score}" else ""
+                        text = "${hf.author}（${hf.lou}楼$scoreTag）"
+                        textSize = 12f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(if (palette.isDark) palette.accentGold else Color.parseColor("#C7933E"))
+                    })
+                    row.addView(TextView(ctx).apply {
+                        text = snippet.ifBlank { "[图片/表情回复]" }
+                        textSize = 13.5f
+                        maxLines = 3
+                        setTextColor(palette.textPrimary)
+                        setPadding(0, NativeThemeHelper.dp(ctx, 4f), 0, 0)
+                    })
+                    h.hotBox.addView(row)
+                }
+            } else {
+                h.hotBox.visibility = View.GONE
+            }
+
             h.moreBtn.setColorFilter(iconTint)
             h.moreBtn.setOnClickListener { anchor ->
                 val pop = PopupMenu(ctx, anchor)
-                pop.menu.add(0, 1, 0, "发表贴条")
-                pop.menu.add(0, 2, 1, "复制本楼文本")
-                pop.menu.add(0, 3, 2, "屏蔽该用户 (${floor.author})")
+                pop.menu.add(0, 1, 0, "查看作者详细资料")
+                pop.menu.add(0, 2, 1, "发表贴条")
+                pop.menu.add(0, 3, 2, "复制本楼文本")
+                pop.menu.add(0, 4, 3, "屏蔽该用户 (${floor.author})")
                 pop.setOnMenuItemClickListener { m ->
                     when (m.itemId) {
-                        1 -> onComment(floor)
-                        2 -> {
+                        1 -> onAuthorClick(floor)
+                        2 -> onComment(floor)
+                        3 -> {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("nga_floor", floor.content))
                             Toast.makeText(ctx, "已复制楼层内容", Toast.LENGTH_SHORT).show()
                         }
-                        3 -> onBlock(floor)
+                        4 -> onBlock(floor)
                     }
                     true
                 }

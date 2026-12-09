@@ -132,7 +132,13 @@ data class FloorItem(
     val memberGroup: String = "",
     val reputation: Float = 0f,
     val postCount: String = "",
+    val regDate: String = "",
+    val ipLocation: String = "",
+    val moneyText: String = "",
+    val honor: String = "",
+    val medals: List<String> = emptyList(),
     val isMuted: Boolean = false,
+    val isNuked: Boolean = false,
     val subject: String = "",
     val content: String = "",
     val postDate: String = "",
@@ -160,7 +166,8 @@ data class ThreadDetailResult(
     val totalRows: Int,
     val rowsPerPage: Int = 20,
     val currentPage: Int = 1,
-    val floors: List<FloorItem> = emptyList()
+    val floors: List<FloorItem> = emptyList(),
+    val hotFloors: List<FloorItem> = emptyList()
 ) {
     val totalPages: Int get() = ((totalRows - 1).coerceAtLeast(0) / rowsPerPage.coerceAtLeast(1)) + 1
 }
@@ -195,7 +202,13 @@ data class UserProfile(
     val fame: String = "0",
     val postCount: String = "0",
     val money: String = "0",
+    val moneyText: String = "",
     val registerDate: String = "",
+    val lastVisitDate: String = "",
+    val ipLocation: String = "",
+    val honor: String = "",
+    val followCount: Int = 0,
+    val followerCount: Int = 0,
     val signature: String = "",
     val isMuted: Boolean = false,
     val isNuked: Boolean = false
@@ -219,6 +232,7 @@ data class AppSettings(
     val fontSizeSp: Int = 16,
     val showImages: Boolean = true,
     val showSignature: Boolean = false,
+    val defaultStartCommunity: Boolean = true,
     val aiBaseUrl: String = "https://api.deepseek.com/v1",
     val aiApiKey: String = "",
     val aiModel: String = "deepseek-chat",

@@ -59,7 +59,7 @@ class ProfileFragment : Fragment() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NativeThemeHelper.dp(ctx, 48f))
         }
         val settingsBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_manage)
+            setImageResource(R.drawable.ic_nga_grid_menu)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {
@@ -69,7 +69,7 @@ class ProfileFragment : Fragment() {
         }
         val spacer = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
         val loginBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_edit)
+            setImageResource(R.drawable.ic_nga_user_switch)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {
@@ -78,7 +78,7 @@ class ProfileFragment : Fragment() {
             }
         }
         val themeBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_day)
+            setImageResource(R.drawable.ic_nga_theme)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             setOnClickListener {

@@ -132,6 +132,28 @@ fun SettingsScreen(
                         onCheckedChange = { scope.launch { repo.settingsRepo.setShowImages(it) } }
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("启动直接进入「社区」（最近/收藏版块）", color = colors.textPrimary, fontSize = 14.sp)
+                    Switch(
+                        checked = settings.defaultStartCommunity,
+                        onCheckedChange = { scope.launch { repo.settingsRepo.setDefaultStartCommunity(it) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("楼层底部展示用户签名档", color = colors.textPrimary, fontSize = 14.sp)
+                    Switch(
+                        checked = settings.showSignature,
+                        onCheckedChange = { scope.launch { repo.settingsRepo.setShowSignature(it) } }
+                    )
+                }
             }
 
             // 2. NGA 域名节点

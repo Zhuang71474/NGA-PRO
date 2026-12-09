@@ -20,6 +20,7 @@ import com.zhuang.ngapro.core.data.prefs.SettingsRepository
 import com.zhuang.ngapro.core.network.AiSummaryClient
 import com.zhuang.ngapro.core.network.NgaApiService
 import com.zhuang.ngapro.core.ubb.UbbParser
+import com.zhuang.ngapro.nativeui.UbbSpannableRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -86,12 +87,49 @@ class NgaRepository(
         )
     }
 
+    private var cachedLiveCategories: List<BoardCategoryJson>? = null
+
     suspend fun loadBoardCategories(): List<BoardCategoryJson> = withContext(Dispatchers.IO) {
+        cachedLiveCategories?.let { return@withContext it }
         cachedCategories?.let { return@withContext it }
         val text = context.assets.open("json/category.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
         val parsed = json.decodeFromString<List<BoardCategoryJson>>(text)
         cachedCategories = parsed
         parsed
+    }
+
+    suspend fun refreshOfficialCategories(): List<BoardCategoryJson>? = withContext(Dispatchers.IO) {
+        cachedLiveCategories?.let { return@withContext it }
+        val live = api.fetchOfficialCategories().getOrNull()?.takeIf { it.isNotEmpty() }
+        if (live != null) {
+            cachedLiveCategories = live
+        }
+        live
+    }
+
+    suspend fun syncCloudFavoriteBoards(): Result<Int> = withContext(Dispatchers.IO) {
+        val settings = settingsRepo.settingsFlow.first()
+        if (!settings.isLoggedIn) return@withContext Result.failure(IllegalStateException("请先登录 NGA 账号"))
+        api.fetchCloudFavoriteBoards().map { cloudBoards ->
+            if (cloudBoards.isNotEmpty()) {
+                val baseOrder = dao.favoriteBoardCount()
+                cloudBoards.forEachIndexed { idx, b ->
+                    dao.upsertFavoriteBoard(
+                        FavoriteBoardEntity(
+                            uniqueKey = b.uniqueKey,
+                            fid = b.fid,
+                            stid = b.stid,
+                            name = b.name,
+                            description = b.description,
+                            iconId = b.iconId,
+                            sortOrder = idx
+                        )
+                    )
+                }
+                baseOrder // unused; return synced count below
+            }
+            cloudBoards.size
+        }
     }
 
     suspend fun searchLocalBoards(query: String): List<BoardInfo> {
@@ -155,6 +193,11 @@ class NgaRepository(
                 )
             )
         }
+        // Best-effort sync to official NGA cloud favorites when logged in
+        val settings = settingsRepo.settingsFlow.first()
+        if (settings.isLoggedIn) {
+            runCatching { api.modifyCloudFavoriteBoard(board.fid, board.stid, add = !currentlyFav) }
+        }
     }
 
     suspend fun loadTopicList(
@@ -211,19 +254,21 @@ class NgaRepository(
             val blockedUids = dao.getBlockedUsers().map { it.uid }.toSet()
             val blockedKeywords = dao.getEnabledBlockedKeywords().map { it.keyword.lowercase() }.filter { it.isNotBlank() }
 
-            // Pre-parse UBB AST off the main UI thread so 144Hz scrolling does ZERO regex work
-            val markedFloors = withContext(Dispatchers.Default) {
-                detail.floors.map { floor ->
+            // Pre-parse UBB AST + warm emoticon bitmaps off the UI thread so 144Hz scrolling does ZERO regex/IO work
+            val (markedFloors, markedHotFloors) = withContext(Dispatchers.Default) {
+                fun processFloor(floor: com.zhuang.ngapro.core.data.model.FloorItem): com.zhuang.ngapro.core.data.model.FloorItem {
                     val hitUser = floor.authorId.toString() in blockedUids
                     val hitKw = blockedKeywords.any { kw -> floor.content.lowercase().contains(kw) }
                     val blocks = UbbParser.parse(floor.content, domain)
+                    UbbSpannableRenderer.warmEmoticons(context, blocks)
                     val allImgs = (UbbParser.extractImageUrls(blocks) + floor.attachments.map { it.url }).distinct()
-                    floor.copy(
+                    return floor.copy(
                         isBlocked = hitUser || hitKw,
                         parsedBlocks = blocks,
                         allImages = allImgs
                     )
                 }
+                detail.floors.map(::processFloor) to detail.hotFloors.map(::processFloor)
             }
 
             if (detail.tid != 0 && detail.subject.isNotBlank()) {
@@ -240,7 +285,7 @@ class NgaRepository(
                     )
                 )
             }
-            val finalDetail = detail.copy(floors = markedFloors)
+            val finalDetail = detail.copy(floors = markedFloors, hotFloors = markedHotFloors)
             threadCache["${tid}_${page}_$authorId"] = finalDetail
             finalDetail
         }

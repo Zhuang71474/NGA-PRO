@@ -36,7 +36,27 @@ import com.zhuang.ngapro.core.ubb.UbbInline
 
 object UbbSpannableRenderer {
 
-    private val emoticonBitmapCache = LruCache<String, Bitmap>(160)
+    private val emoticonBitmapCache = LruCache<String, Bitmap>(220)
+
+    /**
+     * Pre-decodes emoticon bitmaps off the UI thread so 120/144Hz RecyclerView binding does zero disk I/O.
+     */
+    fun warmEmoticons(ctx: Context, blocks: List<UbbBlock>) {
+        blocks.forEach { block ->
+            when (block) {
+                is UbbBlock.RichParagraph -> {
+                    block.inlines.forEach { inline ->
+                        if (inline is UbbInline.Emoticon) {
+                            loadEmoticonBitmap(ctx, inline.assetPath)
+                        }
+                    }
+                }
+                is UbbBlock.Quote -> warmEmoticons(ctx, block.children)
+                is UbbBlock.Collapse -> warmEmoticons(ctx, block.children)
+                else -> Unit
+            }
+        }
+    }
 
     fun renderInto(
         container: LinearLayout,
@@ -48,14 +68,57 @@ object UbbSpannableRenderer {
         onLinkClick: (String) -> Unit,
         onTopicClick: (Int) -> Unit
     ) {
-        container.removeAllViews()
         val ctx = container.context
+
+        // Fast-path view reuse: 90%+ of NGA replies are a single RichParagraph — reuse existing TextView in place!
+        if (blocks.size == 1 && blocks[0] is UbbBlock.RichParagraph) {
+            val para = blocks[0] as UbbBlock.RichParagraph
+            val existingTv = if (container.childCount == 1 && container.getChildAt(0) is TextView) {
+                container.getChildAt(0) as TextView
+            } else {
+                container.removeAllViews()
+                TextView(ctx).also { tv ->
+                    container.addView(
+                        tv,
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    )
+                }
+            }
+            bindParagraph(existingTv, para, palette, fontSizeSp, onLinkClick, onTopicClick)
+            return
+        }
+
+        container.removeAllViews()
         val gap = NativeThemeHelper.dp(ctx, 8f)
 
-        blocks.forEachIndexed { idx, block ->
+        var i = 0
+        var addedCount = 0
+        while (i < blocks.size) {
+            val current = blocks[i]
+            // Group consecutive images into a clean 2-col or 3-col compact thumbnail grid
+            if (current is UbbBlock.Image && showImages) {
+                val imgRun = mutableListOf<UbbBlock.Image>()
+                while (i < blocks.size && blocks[i] is UbbBlock.Image) {
+                    imgRun.add(blocks[i] as UbbBlock.Image)
+                    i++
+                }
+                val view = if (imgRun.size == 1) {
+                    buildSingleImageView(ctx, imgRun[0], palette, onImageClick)
+                } else {
+                    buildImageGridView(ctx, imgRun, palette, onImageClick)
+                }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (addedCount > 0) topMargin = gap }
+                container.addView(view, lp)
+                addedCount++
+                continue
+            }
+
             val view = buildBlockView(
                 ctx = ctx,
-                block = block,
+                block = current,
                 palette = palette,
                 fontSizeSp = fontSizeSp,
                 showImages = showImages,
@@ -67,9 +130,103 @@ object UbbSpannableRenderer {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                if (idx > 0) topMargin = gap
+                if (addedCount > 0) topMargin = gap
             }
             container.addView(view, lp)
+            addedCount++
+            i++
+        }
+    }
+
+    private fun bindParagraph(
+        tv: TextView,
+        block: UbbBlock.RichParagraph,
+        palette: NativePalette,
+        fontSizeSp: Int,
+        onLinkClick: (String) -> Unit,
+        onTopicClick: (Int) -> Unit
+    ) {
+        val ctx = tv.context
+        tv.textSize = fontSizeSp.toFloat()
+        tv.setTextColor(palette.textPrimary)
+        tv.setLineSpacing(NativeThemeHelper.dp(ctx, 4.5f).toFloat(), 1.15f)
+        tv.text = buildSpannable(ctx, block.inlines, palette, fontSizeSp, onLinkClick, onTopicClick)
+        val hasClickable = block.inlines.any { it is UbbInline.Link || it is UbbInline.TopicRef }
+        if (hasClickable) {
+            tv.movementMethod = LinkMovementMethod.getInstance()
+            tv.highlightColor = Color.TRANSPARENT
+        } else if (tv.movementMethod != null) {
+            tv.movementMethod = null
+        }
+    }
+
+    private fun buildSingleImageView(
+        ctx: Context,
+        block: UbbBlock.Image,
+        palette: NativePalette,
+        onImageClick: (String) -> Unit
+    ): View = ImageView(ctx).apply {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            NativeThemeHelper.dp(ctx, 220f)
+        )
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = NativeThemeHelper.roundedBg(palette.railBg, 8f, ctx)
+        setOnClickListener { onImageClick(block.url) }
+        Glide.with(ctx)
+            .load(block.thumbUrl)
+            .transform(CenterCrop(), RoundedCorners(NativeThemeHelper.dp(ctx, 8f)))
+            .transition(DrawableTransitionOptions.withCrossFade(140))
+            .into(this)
+    }
+
+    fun buildImageGridView(
+        ctx: Context,
+        images: List<UbbBlock.Image>,
+        palette: NativePalette,
+        onImageClick: (String) -> Unit
+    ): View {
+        val cols = if (images.size == 2 || images.size == 4) 2 else 3
+        val cellHeight = NativeThemeHelper.dp(ctx, if (cols == 2) 150f else 112f)
+        val gap = NativeThemeHelper.dp(ctx, 6f)
+
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            images.chunked(cols).forEachIndexed { rIdx, rowImgs ->
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { if (rIdx > 0) topMargin = gap }
+                }
+                for (c in 0 until cols) {
+                    val img = rowImgs.getOrNull(c)
+                    if (img != null) {
+                        val iv = ImageView(ctx).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                                if (c > 0) marginStart = gap
+                            }
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            background = NativeThemeHelper.roundedBg(palette.railBg, 8f, ctx)
+                            setOnClickListener { onImageClick(img.url) }
+                            Glide.with(ctx)
+                                .load(img.thumbUrl)
+                                .transform(CenterCrop(), RoundedCorners(NativeThemeHelper.dp(ctx, 8f)))
+                                .transition(DrawableTransitionOptions.withCrossFade(140))
+                                .into(this)
+                        }
+                        row.addView(iv)
+                    } else {
+                        row.addView(View(ctx).apply {
+                            layoutParams = LinearLayout.LayoutParams(0, cellHeight, 1f).apply {
+                                if (c > 0) marginStart = gap
+                            }
+                        })
+                    }
+                }
+                addView(row)
+            }
         }
     }
 
@@ -85,28 +242,35 @@ object UbbSpannableRenderer {
     ): View {
         return when (block) {
             is UbbBlock.RichParagraph -> {
-                TextView(ctx).apply {
-                    textSize = fontSizeSp.toFloat()
-                    setTextColor(palette.textPrimary)
-                    setLineSpacing(NativeThemeHelper.dp(ctx, 4f).toFloat(), 1.15f)
-                    val ssb = buildSpannable(ctx, block.inlines, palette, fontSizeSp, onLinkClick, onTopicClick)
-                    text = ssb
-                    if (block.inlines.any { it is UbbInline.Link || it is UbbInline.TopicRef }) {
-                        movementMethod = LinkMovementMethod.getInstance()
-                        highlightColor = Color.TRANSPARENT
-                    }
+                TextView(ctx).also { tv ->
+                    bindParagraph(tv, block, palette, fontSizeSp, onLinkClick, onTopicClick)
                 }
             }
 
             is UbbBlock.Quote -> {
+                // Official-style warm quote card with subtle gold left indicator bar
                 LinearLayout(ctx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = NativeThemeHelper.roundedBg(palette.quoteBg, 8f, ctx, palette.divider, 0.7f)
-                    val padH = NativeThemeHelper.dp(ctx, 10f)
-                    val padV = NativeThemeHelper.dp(ctx, 8f)
-                    setPadding(padH, padV, padH, padV)
+                    orientation = LinearLayout.HORIZONTAL
+                    val bgColor = if (palette.isDark) Color.parseColor("#1D1D1D") else Color.parseColor("#F1E8CE")
+                    val borderColor = if (palette.isDark) Color.parseColor("#2B2B2B") else Color.parseColor("#E3D7B8")
+                    background = NativeThemeHelper.roundedBg(bgColor, 6f, ctx, borderColor, 0.8f)
+
+                    val accentBar = View(ctx).apply {
+                        setBackgroundColor(if (palette.isDark) palette.accentGold else Color.parseColor("#D4A14E"))
+                        layoutParams = LinearLayout.LayoutParams(
+                            NativeThemeHelper.dp(ctx, 3f),
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                    val inner = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        val padH = NativeThemeHelper.dp(ctx, 10f)
+                        val padV = NativeThemeHelper.dp(ctx, 8f)
+                        setPadding(padH, padV, padH, padV)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
                     renderInto(
-                        container = this,
+                        container = inner,
                         blocks = block.children,
                         palette = palette,
                         fontSizeSp = (fontSizeSp - 2).coerceAtLeast(13),
@@ -115,13 +279,17 @@ object UbbSpannableRenderer {
                         onLinkClick = onLinkClick,
                         onTopicClick = onTopicClick
                     )
+                    addView(accentBar)
+                    addView(inner)
                 }
             }
 
             is UbbBlock.Collapse -> {
                 LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = NativeThemeHelper.roundedBg(palette.quoteBg, 8f, ctx, palette.divider, 0.7f)
+                    val bgColor = if (palette.isDark) Color.parseColor("#1D1D1D") else Color.parseColor("#F1E8CE")
+                    val borderColor = if (palette.isDark) Color.parseColor("#2E2E2E") else Color.parseColor("#DFD3B2")
+                    background = NativeThemeHelper.roundedBg(bgColor, 6f, ctx, borderColor, 0.8f)
                     val contentBox = LinearLayout(ctx).apply {
                         orientation = LinearLayout.VERTICAL
                         visibility = View.GONE
@@ -130,13 +298,14 @@ object UbbSpannableRenderer {
                     }
                     var rendered = false
                     val header = TextView(ctx).apply {
-                        text = "▸ 折叠：${block.title}"
+                        text = "+  ${block.title}"
                         textSize = 13f
-                        setTextColor(palette.authorGold)
+                        setTextColor(if (palette.isDark) palette.accentGold else Color.parseColor("#9C7029"))
                         setTypeface(null, Typeface.BOLD)
                         val padH = NativeThemeHelper.dp(ctx, 12f)
                         val padV = NativeThemeHelper.dp(ctx, 9f)
                         setPadding(padH, padV, padH, padV)
+                        NativeThemeHelper.applyRipple(this)
                         setOnClickListener {
                             NativeThemeHelper.tickHaptic(it)
                             if (contentBox.visibility == View.GONE) {
@@ -154,10 +323,10 @@ object UbbSpannableRenderer {
                                     rendered = true
                                 }
                                 contentBox.visibility = View.VISIBLE
-                                text = "▾ 收起：${block.title}"
+                                text = "-  ${block.title}"
                             } else {
                                 contentBox.visibility = View.GONE
-                                text = "▸ 折叠：${block.title}"
+                                text = "+  ${block.title}"
                             }
                         }
                     }
@@ -186,23 +355,10 @@ object UbbSpannableRenderer {
 
             is UbbBlock.Image -> {
                 if (showImages) {
-                    ImageView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            NativeThemeHelper.dp(ctx, 220f)
-                        )
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        background = NativeThemeHelper.roundedBg(palette.railBg, 8f, ctx)
-                        setOnClickListener { onImageClick(block.url) }
-                        Glide.with(ctx)
-                            .load(block.thumbUrl)
-                            .transform(CenterCrop(), RoundedCorners(NativeThemeHelper.dp(ctx, 8f)))
-                            .transition(DrawableTransitionOptions.withCrossFade(180))
-                            .into(this)
-                    }
+                    buildSingleImageView(ctx, block, palette, onImageClick)
                 } else {
                     TextView(ctx).apply {
-                        text = "🖼 省流模式：点击查看大图"
+                        text = "省流模式：点击查看大图"
                         textSize = 13f
                         setTextColor(palette.authorGold)
                         background = NativeThemeHelper.roundedBg(palette.quoteBg, 8f, ctx, palette.divider, 0.7f)

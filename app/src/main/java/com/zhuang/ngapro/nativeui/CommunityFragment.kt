@@ -17,15 +17,14 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.bumptech.glide.Glide
-import com.bumptech.glide.load.resource.bitmap.CenterCrop
-import com.bumptech.glide.load.resource.bitmap.RoundedCorners
 import com.zhuang.ngapro.NgaProApp
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.BoardCategoryJson
 import com.zhuang.ngapro.core.data.model.BoardInfo
 import kotlinx.coroutines.launch
@@ -39,6 +38,7 @@ class CommunityFragment : Fragment() {
     private var selectedRailIdx = 0
     private var searchQuery = ""
     private var isEditingFav = false
+    private var cloudSyncedUid = ""
 
     private lateinit var railRecycler: RecyclerView
     private lateinit var gridRecycler: RecyclerView
@@ -69,7 +69,7 @@ class CommunityFragment : Fragment() {
         }
 
         val settingsBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_manage)
+            setImageResource(R.drawable.ic_nga_grid_menu)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 40f), NativeThemeHelper.dp(ctx, 40f))
@@ -79,19 +79,35 @@ class CommunityFragment : Fragment() {
             }
         }
 
+        val searchBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = NativeThemeHelper.roundedBg(Color.parseColor("#242424"), 18f, ctx, Color.parseColor("#444444"), 0.8f)
+            setPadding(NativeThemeHelper.dp(ctx, 12f), 0, NativeThemeHelper.dp(ctx, 12f), 0)
+            layoutParams = LinearLayout.LayoutParams(0, NativeThemeHelper.dp(ctx, 36f), 1f).apply {
+                marginStart = NativeThemeHelper.dp(ctx, 6f)
+            }
+        }
+        val searchIcon = ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_nga_search)
+            setColorFilter(Color.parseColor("#8A8A8A"))
+            val sz = NativeThemeHelper.dp(ctx, 16f)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginEnd = NativeThemeHelper.dp(ctx, 6f)
+            }
+        }
         val searchInput = EditText(ctx).apply {
             hint = "搜索版块、帖子、FID"
             setHintTextColor(Color.parseColor("#888888"))
             setTextColor(Color.WHITE)
             textSize = 14f
             isSingleLine = true
-            background = NativeThemeHelper.roundedBg(Color.parseColor("#2A2A2A"), 18f, ctx, Color.parseColor("#444444"), 0.8f)
-            val padH = NativeThemeHelper.dp(ctx, 14f)
-            setPadding(padH, NativeThemeHelper.dp(ctx, 6f), padH, NativeThemeHelper.dp(ctx, 6f))
-            layoutParams = LinearLayout.LayoutParams(0, NativeThemeHelper.dp(ctx, 36f), 1f).apply {
-                marginStart = NativeThemeHelper.dp(ctx, 6f)
-            }
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(0, NativeThemeHelper.dp(ctx, 4f), 0, NativeThemeHelper.dp(ctx, 4f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
+        searchBox.addView(searchIcon)
+        searchBox.addView(searchInput)
 
         val searchPostBtn = TextView(ctx).apply {
             text = "搜帖"
@@ -119,7 +135,7 @@ class CommunityFragment : Fragment() {
         })
 
         topBar.addView(settingsBtn)
-        topBar.addView(searchInput)
+        topBar.addView(searchBox)
         topBar.addView(searchPostBtn)
 
         // Two-Column Body: Left Category Rail + Right 4-Col Board Grid (ZERO AD BANNER!)
@@ -172,6 +188,18 @@ class CommunityFragment : Fragment() {
                         rebuildRightGrid()
                     }
                     "add_fid" -> showAddFidDialog()
+                    "sync_cloud" -> viewLifecycleOwner.lifecycleScope.launch {
+                        val res = repo.syncCloudFavoriteBoards()
+                        res.onSuccess { count ->
+                            Toast.makeText(
+                                ctx,
+                                if (count > 0) "已同步 $count 个官方云端收藏版块" else "云端暂无收藏版块",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(ctx, err.message ?: "同步失败，请确认已登录", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         )
@@ -194,6 +222,17 @@ class CommunityFragment : Fragment() {
             railAdapter.labels = listOf("推荐\n收藏") + categories.map { it.name }
             railAdapter.notifyDataSetChanged()
             rebuildRightGrid()
+
+            // Upgrade to live official NGA categories in background (zero blocking)
+            val liveCats = repo.refreshOfficialCategories()
+            if (!liveCats.isNullOrEmpty() && isAdded) {
+                categories = liveCats
+                if (selectedRailIdx > categories.size) selectedRailIdx = 0
+                railAdapter.selectedIndex = selectedRailIdx
+                railAdapter.labels = listOf("推荐\n收藏") + categories.map { it.name }
+                railAdapter.notifyDataSetChanged()
+                rebuildRightGrid()
+            }
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
@@ -219,6 +258,10 @@ class CommunityFragment : Fragment() {
                 gridAdapter.palette = palette
                 railAdapter.notifyDataSetChanged()
                 gridAdapter.notifyDataSetChanged()
+                if (s.isLoggedIn && cloudSyncedUid != s.activeUid) {
+                    cloudSyncedUid = s.activeUid
+                    repo.syncCloudFavoriteBoards()
+                }
             }
         }
 
@@ -253,8 +296,8 @@ class CommunityFragment : Fragment() {
                     title = "我的收藏",
                     actionLabel = if (isEditingFav) "完成" else "编辑",
                     actionId = "toggle_edit",
-                    secondaryLabel = if (isEditingFav) "+加FID" else null,
-                    secondaryId = if (isEditingFav) "add_fid" else null
+                    secondaryLabel = if (isEditingFav) "+加FID" else "同步云端",
+                    secondaryId = if (isEditingFav) "add_fid" else "sync_cloud"
                 )
             )
             favBoards.forEach { rows.add(GridEntry.Board(it, editable = isEditingFav)) }

@@ -22,6 +22,7 @@ import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
 import com.zhuang.ngapro.NgaProApp
+import com.zhuang.ngapro.R
 import com.zhuang.ngapro.core.data.model.AppSettings
 import com.zhuang.ngapro.core.data.model.BoardInfo
 import kotlinx.coroutines.flow.first
@@ -64,7 +65,7 @@ class HomeFragment : Fragment() {
         }
 
         val menuBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_sort_by_size)
+            setImageResource(R.drawable.ic_nga_grid_menu)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 44f), NativeThemeHelper.dp(ctx, 44f))
@@ -84,7 +85,7 @@ class HomeFragment : Fragment() {
         }
 
         val searchBtn = ImageButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_search)
+            setImageResource(R.drawable.ic_nga_search)
             setColorFilter(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             layoutParams = LinearLayout.LayoutParams(NativeThemeHelper.dp(ctx, 42f), NativeThemeHelper.dp(ctx, 42f))
@@ -119,7 +120,7 @@ class HomeFragment : Fragment() {
 
         // Official dark circular Compose FAB
         val fab = FloatingActionButton(ctx).apply {
-            setImageResource(android.R.drawable.ic_menu_edit)
+            setImageResource(R.drawable.ic_nga_edit)
             imageTintList = android.content.res.ColorStateList.valueOf(p.fabIcon)
             backgroundTintList = android.content.res.ColorStateList.valueOf(p.fabBg)
             val margin = NativeThemeHelper.dp(ctx, 16f)

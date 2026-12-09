@@ -24,13 +24,17 @@ class MainNativeActivity : AppCompatActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var divider: View
     private val tabTextViews = mutableListOf<TextView>()
-    private var currentTab = 0
+    private var currentTab = 1
+    private var initialTabApplied = false
     private var palette: NativePalette = NativeThemeHelper.PARCHMENT
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NativeThemeHelper.applyHighestRefreshRate(this)
-        currentTab = savedInstanceState?.getInt("tab", 0) ?: 0
+        if (savedInstanceState != null) {
+            currentTab = savedInstanceState.getInt("tab", 1)
+            initialTabApplied = true
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -93,6 +97,11 @@ class MainNativeActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val repo = (application as NgaProApp).repository
             repo.settingsFlow.collect { s ->
+                if (!initialTabApplied) {
+                    initialTabApplied = true
+                    val target = if (s.defaultStartCommunity) 1 else 0
+                    if (currentTab != target) switchToTab(target)
+                }
                 palette = NativeThemeHelper.paletteFor(this@MainNativeActivity, s.themeMode)
                 NativeThemeHelper.styleSystemBars(this@MainNativeActivity, palette)
                 root.setBackgroundColor(palette.canvasBg)
